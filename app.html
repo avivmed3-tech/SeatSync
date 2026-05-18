@@ -4412,24 +4412,70 @@
       };
 
       const parseVcf = (text) => {
+        // Decode quoted-printable (=XX hex). Used by some older iOS exports for non-ASCII names.
+        const decodeQP = (s) => {
+          try {
+            // Strip soft line breaks (= at end of line)
+            s = s.replace(/=\r?\n/g, '');
+            // Decode =XX hex pairs as UTF-8 bytes
+            const bytes = [];
+            for (let i = 0; i < s.length; i++) {
+              if (s[i] === '=' && /[0-9A-F]{2}/i.test(s.substr(i + 1, 2))) {
+                bytes.push(parseInt(s.substr(i + 1, 2), 16));
+                i += 2;
+              } else {
+                bytes.push(s.charCodeAt(i));
+              }
+            }
+            return new TextDecoder('utf-8').decode(new Uint8Array(bytes));
+          } catch { return s; }
+        };
+
+        // Get raw value from a vCard line: takes parameters into account.
+        // Line format: PROPERTY[;PARAM=val[;PARAM=val]]:value
+        const parseLine = (line) => {
+          const colonIdx = line.indexOf(':');
+          if (colonIdx < 0) return null;
+          const left = line.slice(0, colonIdx);
+          let value = line.slice(colonIdx + 1);
+          // Property name = up to first ';' in left side; strip any "groupN." prefix (e.g. "item1.TEL")
+          const semiIdx = left.indexOf(';');
+          let propWithGroup = semiIdx < 0 ? left : left.slice(0, semiIdx);
+          const params = semiIdx < 0 ? '' : left.slice(semiIdx + 1);
+          const dotIdx = propWithGroup.indexOf('.');
+          const prop = (dotIdx < 0 ? propWithGroup : propWithGroup.slice(dotIdx + 1)).toUpperCase();
+          const paramsUpper = params.toUpperCase();
+          // If encoded as quoted-printable, decode the value
+          if (/ENCODING=QUOTED-PRINTABLE/.test(paramsUpper)) {
+            value = decodeQP(value);
+          }
+          return { prop, params: paramsUpper, value: value.trim() };
+        };
+
         const contacts = [];
-        const cards = text.split(/BEGIN:VCARD/i).slice(1);
+        // RFC 6350 line unfolding: a line starting with space or tab is a continuation
+        const unfolded = text.replace(/\r?\n[ \t]/g, '');
+        const cards = unfolded.split(/BEGIN:VCARD/i).slice(1);
         for (const card of cards) {
           let name = '';
           let phone = '';
-          for (const line of card.split(/\r?\n/)) {
-            const upper = line.toUpperCase();
-            if (upper.startsWith('FN:')) {
-              name = line.slice(3).trim();
-            } else if (!name && upper.startsWith('N:')) {
-              // N:Last;First;;; → "First Last"
-              const parts = line.slice(2).split(';');
-              name = [parts[1], parts[0]].filter(Boolean).join(' ').trim();
-            } else if (upper.includes('TEL') && line.includes(':')) {
-              const val = line.split(':').slice(1).join(':').trim();
-              if (val && !phone) phone = val;
+          let nFallback = '';
+          for (const rawLine of card.split(/\r?\n/)) {
+            if (!rawLine.trim()) continue;
+            const parsed = parseLine(rawLine);
+            if (!parsed) continue;
+            const { prop, value } = parsed;
+            if (prop === 'FN') {
+              if (!name) name = value;
+            } else if (prop === 'N') {
+              // N:Last;First;Middle;Prefix;Suffix → "First Last"
+              const parts = value.split(';');
+              nFallback = [parts[1], parts[0]].filter(Boolean).join(' ').trim();
+            } else if (prop === 'TEL') {
+              if (!phone) phone = value;
             }
           }
+          if (!name) name = nFallback;
           if (name || phone) contacts.push({ name, phone });
         }
         return contacts;
@@ -5052,12 +5098,29 @@
 
           {upsellFeature && <UpsellModal feature={upsellFeature} onClose={() => setUpsellFeature(null)} />}
 
-          {/* Hidden vCard file input for iOS contact import */}
+          {/* Hidden vCard file input for iOS contact import.
+              NOTE: do NOT use display:none — iOS Safari may refuse to open the
+              picker programmatically on hidden inputs in some versions. Use
+              an off-screen / zero-size visually hidden style instead. */}
           <input
             ref={vcfFileRef}
             type="file"
-            accept=".vcf,.vcard"
-            style={{ display: 'none' }}
+            accept=".vcf,.vcard,text/vcard,text/x-vcard"
+            aria-hidden="true"
+            tabIndex={-1}
+            style={{
+              position: 'absolute',
+              width: 1,
+              height: 1,
+              padding: 0,
+              margin: -1,
+              overflow: 'hidden',
+              clip: 'rect(0,0,0,0)',
+              whiteSpace: 'nowrap',
+              border: 0,
+              opacity: 0,
+              pointerEvents: 'none',
+            }}
             onChange={handleVcfImport}
           />
 
