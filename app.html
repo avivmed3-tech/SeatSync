@@ -4172,6 +4172,11 @@
       const [showContactsPaste, setShowContactsPaste] = useState(false);
       const [contactsPasteText, setContactsPasteText] = useState('');
       const [showIOSContactsGuide, setShowIOSContactsGuide] = useState(false);
+      const [iosMode, setIosMode] = useState('menu'); // 'menu' | 'quick' | 'file' | 'paste'
+      const [quickName, setQuickName] = useState('');
+      const [quickPhone, setQuickPhone] = useState('');
+      const [quickAdded, setQuickAdded] = useState(0);
+      const quickNameRef = useRef(null);
       const vcfFileRef = useRef(null);
       const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
         (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -4321,7 +4326,11 @@
             }
           })();
         } else if (isIOS) {
-          // iOS Safari — show step-by-step guide before opening file picker
+          // iOS Safari — show multi-option chooser (quick add / file / paste)
+          setIosMode('menu');
+          setQuickName('');
+          setQuickPhone('');
+          setQuickAdded(0);
           setShowIOSContactsGuide(true);
         } else {
           // Other browsers — manual paste fallback
@@ -4435,8 +4444,46 @@
           const contacts = parseVcf(ev.target.result);
           if (contacts.length === 0) { addToast('לא נמצאו אנשי קשר בקובץ', 'error'); return; }
           processImportedContacts(contacts);
+          setShowIOSContactsGuide(false);
         };
         reader.readAsText(file, 'UTF-8');
+      };
+
+      // Quick add single contact (used by iOS modal) — stays open for repeated adds
+      const handleQuickAdd = async () => {
+        const name = quickName.trim();
+        let phone = quickPhone.replace(/[\s\-()]/g, '');
+        if (!name && !phone) { addToast('נא להזין שם או טלפון', 'error'); return; }
+        if (phone.startsWith('+972')) phone = '0' + phone.slice(4);
+
+        if (guests.length >= limits.guests) {
+          addToast(`הגעתם למגבלת ${limits.guests} מוזמנים. שדרגו כדי להוסיף עוד.`, 'error');
+          setUpsellFeature('guests');
+          return;
+        }
+        // Duplicate check
+        const existing = new Set(guests.map(g => g.phone?.replace(/[\s\-()]/g, '')).filter(Boolean));
+        if (phone && existing.has(phone)) {
+          addToast('איש קשר עם מספר זה כבר קיים', 'error');
+          return;
+        }
+
+        const { data, error } = await client.from('guests').insert({
+          event_id: event.id,
+          name,
+          phone,
+          group_name: 'כללי',
+          expected_guests: 1,
+          rsvp_token: generateToken(),
+        }).select().single();
+
+        if (error) { addToast('שגיאה בהוספה: ' + error.message, 'error'); return; }
+        setGuests(prev => [data, ...prev]);
+        setQuickAdded(n => n + 1);
+        setQuickName('');
+        setQuickPhone('');
+        // Re-focus name field for next entry
+        setTimeout(() => quickNameRef.current?.focus(), 50);
       };
 
       const handleAdd = async (form) => {
@@ -5014,41 +5061,112 @@
             onChange={handleVcfImport}
           />
 
-          {/* iOS step-by-step guide modal */}
+          {/* iOS contacts modal — menu / quick-add / file-import */}
           {showIOSContactsGuide && (
             <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setShowIOSContactsGuide(false)}>
               <div className="modal-content animate-scale-in" style={{ maxWidth: 400 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-                  <div className="modal-title">ייבוא מאנשי קשר — iPhone</div>
+                  <div className="modal-title">
+                    {iosMode === 'menu' && 'הוספת מוזמנים'}
+                    {iosMode === 'quick' && 'הוספה מהירה'}
+                    {iosMode === 'file' && 'ייבוא מאנשי קשר'}
+                  </div>
                   <button className="icon-btn" onClick={() => setShowIOSContactsGuide(false)}><Icon name="X" size={20} /></button>
                 </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 20 }}>
-                  {[
-                    { n: 1, text: 'פתחו את אפליקציית "אנשי קשר" באייפון' },
-                    { n: 2, text: 'לחצו "בחר" בפינה הימנית העליונה' },
-                    { n: 3, text: 'בחרו את כל אנשי הקשר שרוצים לייבא' },
-                    { n: 4, text: 'לחצו "שתף" ← "ייצוא כ-vCard"' },
-                    { n: 5, text: 'שמרו את הקובץ באפליקציית "קבצים"' },
-                    { n: 6, text: 'חזרו לכאן ולחצו "בחרו קובץ" למטה' },
-                  ].map(({ n, text }) => (
-                    <div key={n} style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
-                      <div style={{
-                        minWidth: 26, height: 26, borderRadius: '50%',
-                        background: 'var(--primary)', color: '#fff',
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        fontSize: 13, fontWeight: 700, flexShrink: 0,
-                      }}>{n}</div>
-                      <div style={{ fontSize: 14, lineHeight: 1.5, paddingTop: 3 }}>{text}</div>
+
+                {iosMode === 'menu' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <button
+                      className="btn btn-secondary"
+                      style={{ justifyContent: 'flex-start', gap: 12, padding: '14px 16px', fontSize: 14 }}
+                      onClick={() => setIosMode('quick')}
+                    >
+                      <Icon name="UserPlus" size={20} />
+                      <div style={{ textAlign: 'right' }}>
+                        <div style={{ fontWeight: 600 }}>הוספה ידנית מהירה</div>
+                        <div style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 400 }}>הכניסו שם ומספר — המודל נשאר פתוח לכניסה הבאה</div>
+                      </div>
+                    </button>
+                    <button
+                      className="btn btn-secondary"
+                      style={{ justifyContent: 'flex-start', gap: 12, padding: '14px 16px', fontSize: 14 }}
+                      onClick={() => setIosMode('file')}
+                    >
+                      <Icon name="FileUp" size={20} />
+                      <div style={{ textAlign: 'right' }}>
+                        <div style={{ fontWeight: 600 }}>ייבוא קובץ vCard</div>
+                        <div style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 400 }}>שתפו איש קשר מאפליקציית "אנשי קשר" וייבאו אותו</div>
+                      </div>
+                    </button>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
+                      <button className="btn btn-ghost" onClick={() => setShowIOSContactsGuide(false)}>ביטול</button>
                     </div>
-                  ))}
-                </div>
-                <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
-                  <button className="btn btn-ghost" onClick={() => setShowIOSContactsGuide(false)}>ביטול</button>
-                  <button className="btn btn-primary" onClick={() => { setShowIOSContactsGuide(false); vcfFileRef.current?.click(); }}>
-                    <Icon name="FolderOpen" size={18} />
-                    בחרו קובץ vCard
-                  </button>
-                </div>
+                  </div>
+                )}
+
+                {iosMode === 'quick' && (
+                  <div>
+                    {quickAdded > 0 && (
+                      <div style={{ background: 'var(--success-bg, #f0fdf4)', border: '1px solid var(--success, #22c55e)', borderRadius: 8, padding: '8px 12px', fontSize: 13, color: 'var(--success, #16a34a)', marginBottom: 14 }}>
+                        {quickAdded} מוזמן{quickAdded !== 1 ? 'ים' : ''} נוסף{quickAdded !== 1 ? 'ו' : ''} בהצלחה ✓
+                      </div>
+                    )}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}>
+                      <input
+                        ref={quickNameRef}
+                        className="input-field"
+                        placeholder="שם מלא"
+                        value={quickName}
+                        onChange={e => setQuickName(e.target.value)}
+                        autoComplete="name"
+                        style={{ direction: 'rtl' }}
+                        onKeyDown={e => e.key === 'Enter' && handleQuickAdd()}
+                      />
+                      <input
+                        className="input-field"
+                        placeholder="טלפון"
+                        value={quickPhone}
+                        onChange={e => setQuickPhone(e.target.value)}
+                        autoComplete="tel"
+                        type="tel"
+                        inputMode="tel"
+                        style={{ direction: 'ltr' }}
+                        onKeyDown={e => e.key === 'Enter' && handleQuickAdd()}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', gap: 10, justifyContent: 'space-between' }}>
+                      <button className="btn btn-ghost" onClick={() => { setShowIOSContactsGuide(false); }}>{quickAdded > 0 ? 'סיום' : 'ביטול'}</button>
+                      <button className="btn btn-primary" onClick={handleQuickAdd} disabled={!quickName.trim() && !quickPhone.trim()}>
+                        <Icon name="UserPlus" size={18} />
+                        הוסף + המשך
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {iosMode === 'file' && (
+                  <div>
+                    <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.8, marginBottom: 16 }}>
+                      <strong>כיצד לשתף איש קשר מהאייפון:</strong>
+                      <ol style={{ margin: '8px 0 0 0', paddingRight: 20, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <li>פתחו <strong>אנשי קשר</strong> ← מצאו את האיש קשר הרצוי</li>
+                        <li>גללו למטה ← לחצו <strong>"שתף איש קשר"</strong></li>
+                        <li>בחרו <strong>"שמור בקבצים"</strong></li>
+                        <li>שמרו את הקובץ ← חזרו לכאן</li>
+                      </ol>
+                      <div style={{ marginTop: 10, fontSize: 12, color: 'var(--text-tertiary)' }}>
+                        לייבוא כמה אנשי קשר — חזרו על הפעולה לכל אחד, או השתמשו ב"הוספה ידנית מהירה".
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 10, justifyContent: 'space-between' }}>
+                      <button className="btn btn-ghost" onClick={() => setIosMode('menu')}>חזרה</button>
+                      <button className="btn btn-primary" onClick={() => vcfFileRef.current?.click()}>
+                        <Icon name="FolderOpen" size={18} />
+                        בחרו קובץ vCard
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}
