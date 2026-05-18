@@ -4171,8 +4171,10 @@
       const [showBulkGroup, setShowBulkGroup] = useState(false);
       const [showContactsPaste, setShowContactsPaste] = useState(false);
       const [contactsPasteText, setContactsPasteText] = useState('');
+      const [showIOSContactsGuide, setShowIOSContactsGuide] = useState(false);
       const vcfFileRef = useRef(null);
-      const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+      const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
       const searchDebounceRef = useRef(null);
       const [searchInput, setSearchInput] = useState('');
@@ -4302,22 +4304,25 @@
       };
 
       // Import from phone contacts (Contact Picker API / vCard on iOS)
-      const importFromContacts = async () => {
+      // Must be synchronous so iOS Safari preserves the user-gesture token for file picker
+      const importFromContacts = () => {
         if ('contacts' in navigator && 'ContactsManager' in window) {
-          // Chrome for Android — native contact picker
-          try {
-            const contacts = await navigator.contacts.select(['name', 'tel'], { multiple: true });
-            if (!contacts || contacts.length === 0) return;
-            processImportedContacts(contacts.map(c => ({
-              name: (c.name && c.name[0]) || '',
-              phone: (c.tel && c.tel[0]) || '',
-            })));
-          } catch (err) {
-            if (err.name !== 'AbortError') addToast('שגיאה בייבוא אנשי קשר', 'error');
-          }
+          // Chrome for Android — native contact picker (async inside IIFE to keep outer fn sync)
+          (async () => {
+            try {
+              const contacts = await navigator.contacts.select(['name', 'tel'], { multiple: true });
+              if (!contacts || contacts.length === 0) return;
+              processImportedContacts(contacts.map(c => ({
+                name: (c.name && c.name[0]) || '',
+                phone: (c.tel && c.tel[0]) || '',
+              })));
+            } catch (err) {
+              if (err.name !== 'AbortError') addToast('שגיאה בייבוא אנשי קשר', 'error');
+            }
+          })();
         } else if (isIOS) {
-          // iOS Safari — trigger vCard file picker
-          vcfFileRef.current?.click();
+          // iOS Safari — show step-by-step guide before opening file picker
+          setShowIOSContactsGuide(true);
         } else {
           // Other browsers — manual paste fallback
           setShowContactsPaste(true);
@@ -5008,6 +5013,45 @@
             style={{ display: 'none' }}
             onChange={handleVcfImport}
           />
+
+          {/* iOS step-by-step guide modal */}
+          {showIOSContactsGuide && (
+            <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setShowIOSContactsGuide(false)}>
+              <div className="modal-content animate-scale-in" style={{ maxWidth: 400 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+                  <div className="modal-title">ייבוא מאנשי קשר — iPhone</div>
+                  <button className="icon-btn" onClick={() => setShowIOSContactsGuide(false)}><Icon name="X" size={20} /></button>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 20 }}>
+                  {[
+                    { n: 1, text: 'פתחו את אפליקציית "אנשי קשר" באייפון' },
+                    { n: 2, text: 'לחצו "בחר" בפינה הימנית העליונה' },
+                    { n: 3, text: 'בחרו את כל אנשי הקשר שרוצים לייבא' },
+                    { n: 4, text: 'לחצו "שתף" ← "ייצוא כ-vCard"' },
+                    { n: 5, text: 'שמרו את הקובץ באפליקציית "קבצים"' },
+                    { n: 6, text: 'חזרו לכאן ולחצו "בחרו קובץ" למטה' },
+                  ].map(({ n, text }) => (
+                    <div key={n} style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+                      <div style={{
+                        minWidth: 26, height: 26, borderRadius: '50%',
+                        background: 'var(--primary)', color: '#fff',
+                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        fontSize: 13, fontWeight: 700, flexShrink: 0,
+                      }}>{n}</div>
+                      <div style={{ fontSize: 14, lineHeight: 1.5, paddingTop: 3 }}>{text}</div>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+                  <button className="btn btn-ghost" onClick={() => setShowIOSContactsGuide(false)}>ביטול</button>
+                  <button className="btn btn-primary" onClick={() => { setShowIOSContactsGuide(false); vcfFileRef.current?.click(); }}>
+                    <Icon name="FolderOpen" size={18} />
+                    בחרו קובץ vCard
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Contacts paste modal (fallback when Contact Picker API unavailable) */}
           {showContactsPaste && (
