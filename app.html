@@ -4171,6 +4171,8 @@
       const [showBulkGroup, setShowBulkGroup] = useState(false);
       const [showContactsPaste, setShowContactsPaste] = useState(false);
       const [contactsPasteText, setContactsPasteText] = useState('');
+      const vcfFileRef = useRef(null);
+      const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
 
       const searchDebounceRef = useRef(null);
       const [searchInput, setSearchInput] = useState('');
@@ -4299,27 +4301,25 @@
         return btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,'');
       };
 
-      // Import from phone contacts (Contact Picker API)
+      // Import from phone contacts (Contact Picker API / vCard on iOS)
       const importFromContacts = async () => {
-        // Try Contact Picker API first (Chrome Android)
         if ('contacts' in navigator && 'ContactsManager' in window) {
+          // Chrome for Android — native contact picker
           try {
-            const contacts = await navigator.contacts.select(
-              ['name', 'tel'],
-              { multiple: true }
-            );
+            const contacts = await navigator.contacts.select(['name', 'tel'], { multiple: true });
             if (!contacts || contacts.length === 0) return;
             processImportedContacts(contacts.map(c => ({
               name: (c.name && c.name[0]) || '',
               phone: (c.tel && c.tel[0]) || '',
             })));
           } catch (err) {
-            if (err.name !== 'AbortError') {
-              addToast('שגיאה בייבוא אנשי קשר', 'error');
-            }
+            if (err.name !== 'AbortError') addToast('שגיאה בייבוא אנשי קשר', 'error');
           }
+        } else if (isIOS) {
+          // iOS Safari — trigger vCard file picker
+          vcfFileRef.current?.click();
         } else {
-          // Fallback: show paste dialog
+          // Other browsers — manual paste fallback
           setShowContactsPaste(true);
         }
       };
@@ -4395,6 +4395,43 @@
           return { name: (namePart || '').trim(), phone: (phonePart || '').trim() };
         });
         processImportedContacts(contacts);
+      };
+
+      const parseVcf = (text) => {
+        const contacts = [];
+        const cards = text.split(/BEGIN:VCARD/i).slice(1);
+        for (const card of cards) {
+          let name = '';
+          let phone = '';
+          for (const line of card.split(/\r?\n/)) {
+            const upper = line.toUpperCase();
+            if (upper.startsWith('FN:')) {
+              name = line.slice(3).trim();
+            } else if (!name && upper.startsWith('N:')) {
+              // N:Last;First;;; → "First Last"
+              const parts = line.slice(2).split(';');
+              name = [parts[1], parts[0]].filter(Boolean).join(' ').trim();
+            } else if (upper.includes('TEL') && line.includes(':')) {
+              const val = line.split(':').slice(1).join(':').trim();
+              if (val && !phone) phone = val;
+            }
+          }
+          if (name || phone) contacts.push({ name, phone });
+        }
+        return contacts;
+      };
+
+      const handleVcfImport = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        e.target.value = '';
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const contacts = parseVcf(ev.target.result);
+          if (contacts.length === 0) { addToast('לא נמצאו אנשי קשר בקובץ', 'error'); return; }
+          processImportedContacts(contacts);
+        };
+        reader.readAsText(file, 'UTF-8');
       };
 
       const handleAdd = async (form) => {
@@ -4963,6 +5000,15 @@
 
           {upsellFeature && <UpsellModal feature={upsellFeature} onClose={() => setUpsellFeature(null)} />}
 
+          {/* Hidden vCard file input for iOS contact import */}
+          <input
+            ref={vcfFileRef}
+            type="file"
+            accept=".vcf,.vcard"
+            style={{ display: 'none' }}
+            onChange={handleVcfImport}
+          />
+
           {/* Contacts paste modal (fallback when Contact Picker API unavailable) */}
           {showContactsPaste && (
             <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setShowContactsPaste(false)}>
@@ -4972,9 +5018,7 @@
                   <button className="icon-btn" onClick={() => { setShowContactsPaste(false); setContactsPasteText(''); }}><Icon name="X" size={20} /></button>
                 </div>
                 <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 12, lineHeight: 1.7 }}>
-                  הדפדפן שלכם לא תומך בבחירה ישירה מאנשי קשר.
-                  <br/>
-                  <strong>במקום — הדביקו רשימה כאן:</strong> כל שורה = איש קשר אחד.
+                  <strong>הדביקו רשימה כאן:</strong> כל שורה = איש קשר אחד.
                   <br/>
                   <span style={{ fontSize: 12 }}>פורמט: <code style={{ background: 'var(--bg-tertiary)', padding: '1px 4px', borderRadius: 3 }}>שם, טלפון</code> או <code style={{ background: 'var(--bg-tertiary)', padding: '1px 4px', borderRadius: 3 }}>שם  טלפון</code></span>
                 </div>
@@ -4984,7 +5028,6 @@
                   placeholder={`דוד כהן, 0501234567\nשרה לוי, 0521234567\nמשה ישראלי  0541234567`}
                   value={contactsPasteText}
                   onChange={e => setContactsPasteText(e.target.value)}
-                  autoFocus
                 />
                 <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 6, marginBottom: 16 }}>
                   💡 טיפ: אפשר להעתיק ישירות מאפליקציית אנשי הקשר, מאקסל, או מכל רשימה
