@@ -4172,7 +4172,8 @@
       const [showContactsPaste, setShowContactsPaste] = useState(false);
       const [contactsPasteText, setContactsPasteText] = useState('');
       const vcfFileRef = useRef(null);
-      const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+      const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
       const searchDebounceRef = useRef(null);
       const [searchInput, setSearchInput] = useState('');
@@ -4302,21 +4303,24 @@
       };
 
       // Import from phone contacts (Contact Picker API / vCard on iOS)
-      const importFromContacts = async () => {
+      // Must be synchronous so iOS Safari preserves the user-gesture token for file picker
+      const importFromContacts = () => {
         if ('contacts' in navigator && 'ContactsManager' in window) {
-          // Chrome for Android — native contact picker
-          try {
-            const contacts = await navigator.contacts.select(['name', 'tel'], { multiple: true });
-            if (!contacts || contacts.length === 0) return;
-            processImportedContacts(contacts.map(c => ({
-              name: (c.name && c.name[0]) || '',
-              phone: (c.tel && c.tel[0]) || '',
-            })));
-          } catch (err) {
-            if (err.name !== 'AbortError') addToast('שגיאה בייבוא אנשי קשר', 'error');
-          }
+          // Chrome for Android — native contact picker (async inside IIFE to keep outer fn sync)
+          (async () => {
+            try {
+              const contacts = await navigator.contacts.select(['name', 'tel'], { multiple: true });
+              if (!contacts || contacts.length === 0) return;
+              processImportedContacts(contacts.map(c => ({
+                name: (c.name && c.name[0]) || '',
+                phone: (c.tel && c.tel[0]) || '',
+              })));
+            } catch (err) {
+              if (err.name !== 'AbortError') addToast('שגיאה בייבוא אנשי קשר', 'error');
+            }
+          })();
         } else if (isIOS) {
-          // iOS Safari — trigger vCard file picker
+          // iOS Safari — trigger vCard file picker synchronously (preserves user-gesture token)
           vcfFileRef.current?.click();
         } else {
           // Other browsers — manual paste fallback
