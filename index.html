@@ -18,6 +18,8 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="preload" as="image" href="video/hero-poster.jpg" fetchpriority="high" />
+  <link rel="preload" as="video" type="video/mp4" href="video/hero-seatsync.mp4" fetchpriority="high" />
   <link
     href="https://fonts.googleapis.com/css2?family=Heebo:wght@300;400;500;600;700;800;900&family=Playfair+Display:wght@600;700;800&family=Frank+Ruhl+Libre:wght@400;500;700;900&display=swap"
     rel="stylesheet" />
@@ -2007,7 +2009,7 @@
         min-height: calc(100vh - 56px) !important;
         min-height: calc(100svh - 56px) !important;
       }
-      .hero-bg-video { object-fit: contain !important; opacity: 1 !important; }
+      .hero-bg-video { object-fit: cover !important; object-position: center center !important; opacity: 1 !important; width: 100% !important; height: 100% !important; }
       .hero-voxr .hero-actions .btn-lg { font-size: 16px !important; padding: 14px 28px !important; }
       .scroll-indicator { display: none !important; }
       .flying-envelopes-container { display: none !important; }
@@ -2106,7 +2108,7 @@
     <h1 class="visually-hidden" style="display:none;">SeatSync</h1>
 
     <div style="flex-grow: 1;"></div>
-    <video autoplay muted playsinline class="hero-bg-video" src="video/אנימציית_טקסט_SeatSync_מזהב.mp4"></video>
+    <video autoplay muted playsinline preload="auto" fetchpriority="high" poster="video/hero-poster.jpg" class="hero-bg-video" src="video/hero-seatsync.mp4"></video>
     
     <!-- FLYING ENVELOPES 3D -->
     <div class="flying-envelopes-container" id="flyingEnvelopes"></div>
