@@ -2012,66 +2012,60 @@
       .scroll-indicator { display: none !important; }
       .flying-envelopes-container { display: none !important; }
 
-      /* Carousel — מעבר מ-3D coverflow לקרוסלת swipe אופקית פשוטה בנייד */
+      /* Carousel — בנייד הופכים את ה-3D coverflow לערימה אנכית פשוטה */
       .carousel-section {
         height: auto !important;
-        padding: 40px 0 20px !important;
+        padding: 30px 12px !important;
       }
       .carousel-sticky {
         position: relative !important;
         top: auto !important;
         height: auto !important;
-        overflow-x: auto !important;
-        overflow-y: hidden !important;
+        display: block !important;
+        overflow: visible !important;
         perspective: none !important;
-        -webkit-overflow-scrolling: touch;
-        scroll-snap-type: x mandatory;
-        scrollbar-width: none;
       }
-      .carousel-sticky::-webkit-scrollbar { display: none; }
       .carousel-container {
         position: relative !important;
-        width: max-content !important;
+        width: 100% !important;
         height: auto !important;
         display: flex !important;
-        flex-direction: row !important;
+        flex-direction: column !important;
         align-items: stretch !important;
-        gap: 14px;
-        padding: 20px 5vw 24px !important;
+        gap: 20px;
+        padding: 0 !important;
         transform-style: flat !important;
         perspective: none !important;
       }
       .carousel-item {
         position: relative !important;
-        flex: 0 0 90vw !important;
-        width: 90vw !important;
+        width: 100% !important;
+        max-width: 100% !important;
         height: auto !important;
-        min-height: 520px !important;
+        min-height: 0 !important;
         max-height: none !important;
         transform: none !important;
         opacity: 1 !important;
-        scroll-snap-align: center;
+        flex: 0 0 auto !important;
         flex-direction: column !important;
-        border-radius: 22px !important;
+        border-radius: 18px !important;
+        margin: 0 !important;
+        box-shadow: 0 0 24px rgba(212, 168, 8, 0.25), 0 12px 30px rgba(0,0,0,0.6) !important;
       }
       .carousel-item .carousel-bg {
-        flex: 1 1 auto !important;
-        min-height: 280px !important;
+        flex: 0 0 auto !important;
+        width: 100% !important;
+        aspect-ratio: 16 / 10;
+        min-height: 0 !important;
       }
-      .carousel-item .feature-split-text { flex: 0 0 auto !important; max-width: none !important; padding: 18px 20px !important; background: linear-gradient(180deg, #0a0a0a 0%, #050505 100%) !important; border-left: none !important; border-bottom: 1px solid rgba(212, 168, 8, 0.25) !important; }
-      .carousel-item .feature-split-title { font-size: 22px !important; margin-bottom: 10px !important; }
-      .carousel-item .feature-split-p { font-size: 14px !important; line-height: 1.5 !important; }
-      .carousel-item .feature-split-icon { width: 44px !important; height: 44px !important; font-size: 22px !important; margin-bottom: 12px !important; border-radius: 12px !important; }
-      .carousel-hint {
-        display: flex !important;
-        justify-content: center;
-        align-items: center;
-        gap: 8px;
-        margin-top: 8px;
-        color: rgba(212, 168, 8, 0.9);
-        font-size: 13px;
-        font-weight: 500;
+      .carousel-item .carousel-bg .bg-main {
+        object-fit: cover !important;
       }
+      .carousel-item .feature-split-text { flex: 0 0 auto !important; max-width: none !important; padding: 18px 20px !important; background: linear-gradient(180deg, #0a0a0a 0%, #050505 100%) !important; border-left: none !important; border-bottom: none !important; border-top: 1px solid rgba(212, 168, 8, 0.25) !important; }
+      .carousel-item .feature-split-title { font-size: 20px !important; margin-bottom: 8px !important; }
+      .carousel-item .feature-split-p { font-size: 14px !important; line-height: 1.55 !important; }
+      .carousel-item .feature-split-icon { width: 42px !important; height: 42px !important; font-size: 22px !important; margin-bottom: 10px !important; border-radius: 12px !important; }
+      .carousel-hint { display: none !important; }
 
       /* Feature Split */
       .feature-split, .feature-split.reverse { flex-direction: column !important; gap: 32px; }
@@ -2108,12 +2102,11 @@
     }
 
     @media (max-width: 390px) {
-      .carousel-item { min-height: 480px !important; }
       .carousel-item .feature-split-title { font-size: 19px !important; }
     }
 
-    /* רמז גלילה בנייד — מוצג רק כשרוחב הצג קטן */
-    .carousel-hint { display: none; }
+    /* רמז גלילה — מוסתר כברירת מחדל ובנייד (לא בשימוש בערימה אנכית) */
+    .carousel-hint { display: none !important; }
   </style>
 </head>
 
@@ -2249,11 +2242,6 @@
           </div>
         </div>
 
-      </div>
-      <div class="carousel-hint" aria-hidden="true">
-        <span>←</span>
-        <span>החליקו לצדדים</span>
-        <span>→</span>
       </div>
     </div>
   </section>
