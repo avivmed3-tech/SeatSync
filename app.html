@@ -3651,6 +3651,11 @@
 
       const handleSubmit = () => {
         const errs = validate();
+        const normalized = VALIDATION.normalizePhone(form.phone);
+        const isDup = !!normalized && existingPhones.some(p =>
+          p.phone === normalized && p.id !== (guest?.id || '')
+        );
+        if (isDup) errs.phone = 'מספר טלפון כבר קיים ברשימת האורחים';
         setErrors(errs);
         if (Object.keys(errs).length > 0) return;
         onSave({
@@ -4446,6 +4451,14 @@
           setUpsellFeature('guests');
           return;
         }
+        // Phone duplicate check — never allow two guests with the same phone
+        if (form.phone) {
+          const normalized = VALIDATION.normalizePhone(form.phone);
+          if (normalized && guests.some(g => VALIDATION.normalizePhone(g.phone) === normalized)) {
+            addToast('מספר טלפון כבר קיים ברשימת האורחים', 'error');
+            return;
+          }
+        }
         const { data, error } = await client.from('guests').insert({
           ...form,
           event_id: event.id,
@@ -4462,6 +4475,14 @@
 
       // Edit guest
       const handleEdit = async (form) => {
+        // Phone duplicate check — never allow two guests with the same phone
+        if (form.phone) {
+          const normalized = VALIDATION.normalizePhone(form.phone);
+          if (normalized && guests.some(g => g.id !== editGuest.id && VALIDATION.normalizePhone(g.phone) === normalized)) {
+            addToast('מספר טלפון כבר קיים ברשימת האורחים', 'error');
+            return;
+          }
+        }
         const { data, error } = await client.from('guests').update(form).eq('id', editGuest.id).select().single();
         if (error) addToast('שגיאה בעדכון אורח', 'error');
         else {
@@ -5587,6 +5608,7 @@
         return new Set();
       });
       const [saving, setSaving] = useState(false);
+      const [savingTemplate, setSavingTemplate] = useState(false);
       const [selectedAction, setSelectedAction] = useState(null);
       // Send mode: 'text_only' | 'image_then_text'
       const [sendMode, setSendMode] = useState('text_only');
@@ -5683,6 +5705,19 @@
       };
 
       const previewMessage = (guest) => buildMessage(template, guest, event, tables);
+
+      const saveTemplateToEvent = async () => {
+        if (!client || !event?.id) return;
+        setSavingTemplate(true);
+        const { error } = await client.from('events').update({ message_template: template }).eq('id', event.id);
+        setSavingTemplate(false);
+        if (error) {
+          addToast('שגיאה בשמירת התבנית: ' + error.message, 'error');
+        } else {
+          try { localStorage.setItem(`seatsync-msg-tpl-${event.id}`, template); } catch {}
+          addToast('התבנית נשמרה לאירוע ✓', 'success');
+        }
+      };
 
       const saveRound = async () => {
         if (!template.trim()) return;
@@ -5948,7 +5983,19 @@
 
               {/* Template */}
               <div className="card">
-                <div className="card-title" style={{ marginBottom: 12 }}>תבנית הודעה</div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
+                  <div className="card-title" style={{ margin: 0 }}>תבנית הודעה</div>
+                  <button
+                    className="btn btn-primary"
+                    style={{ padding: '6px 14px', fontSize: 12 }}
+                    onClick={saveTemplateToEvent}
+                    disabled={savingTemplate || !template.trim()}
+                    title="שמור את התבנית לאירוע הנוכחי"
+                  >
+                    <Icon name="Save" size={14} />
+                    {savingTemplate ? 'שומר...' : 'שמור לאירוע'}
+                  </button>
+                </div>
                 <div style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' }}>
                   {[
                     { key: 'wedding', label: '💒 חתונה' },
