@@ -5617,21 +5617,31 @@
       const templateRef = useRef(null);
       const invitationUrl = event?.settings?.invitation_url || '';
 
-      // Restore template from session if available
+      // Restore template from localStorage (persists across sessions), fallback to event default
       useEffect(() => {
         if (event?.id && !template) {
           try {
-            const saved = sessionStorage.getItem(`seatsync-msg-tpl-${event.id}`);
-            if (saved) setTemplate(saved);
+            const saved = localStorage.getItem(`seatsync-msg-tpl-${event.id}`);
+            if (saved) { setTemplate(saved); return; }
           } catch {}
+          if (event?.message_template) setTemplate(event.message_template);
         }
       }, [event?.id]);
 
-      // Persist template
+      // Persist template to localStorage so it survives browser close
       useEffect(() => {
         if (event?.id && template) {
-          try { sessionStorage.setItem(`seatsync-msg-tpl-${event.id}`, template); } catch {}
+          try { localStorage.setItem(`seatsync-msg-tpl-${event.id}`, template); } catch {}
         }
+      }, [template, event?.id]);
+
+      // Debounced save of template to database (2s after last change)
+      useEffect(() => {
+        if (!client || !event?.id || !template) return;
+        const tid = setTimeout(() => {
+          client.from('events').update({ message_template: template }).eq('id', event.id).then(() => {});
+        }, 2000);
+        return () => clearTimeout(tid);
       }, [template, event?.id]);
 
       useEffect(() => {
