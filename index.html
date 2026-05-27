@@ -2012,13 +2012,66 @@
       .scroll-indicator { display: none !important; }
       .flying-envelopes-container { display: none !important; }
 
-      /* Carousel */
-      .carousel-section { height: 500vh; }
-      .carousel-item { width: 90vw !important; height: 70vh !important; border-radius: 20px !important; flex-direction: column !important; }
+      /* Carousel — מעבר מ-3D coverflow לקרוסלת swipe אופקית פשוטה בנייד */
+      .carousel-section {
+        height: auto !important;
+        padding: 40px 0 20px !important;
+      }
+      .carousel-sticky {
+        position: relative !important;
+        top: auto !important;
+        height: auto !important;
+        overflow-x: auto !important;
+        overflow-y: hidden !important;
+        perspective: none !important;
+        -webkit-overflow-scrolling: touch;
+        scroll-snap-type: x mandatory;
+        scrollbar-width: none;
+      }
+      .carousel-sticky::-webkit-scrollbar { display: none; }
+      .carousel-container {
+        position: relative !important;
+        width: max-content !important;
+        height: auto !important;
+        display: flex !important;
+        flex-direction: row !important;
+        align-items: stretch !important;
+        gap: 14px;
+        padding: 20px 5vw 24px !important;
+        transform-style: flat !important;
+        perspective: none !important;
+      }
+      .carousel-item {
+        position: relative !important;
+        flex: 0 0 90vw !important;
+        width: 90vw !important;
+        height: auto !important;
+        min-height: 520px !important;
+        max-height: none !important;
+        transform: none !important;
+        opacity: 1 !important;
+        scroll-snap-align: center;
+        flex-direction: column !important;
+        border-radius: 22px !important;
+      }
+      .carousel-item .carousel-bg {
+        flex: 1 1 auto !important;
+        min-height: 280px !important;
+      }
       .carousel-item .feature-split-text { flex: 0 0 auto !important; max-width: none !important; padding: 18px 20px !important; background: linear-gradient(180deg, #0a0a0a 0%, #050505 100%) !important; border-left: none !important; border-bottom: 1px solid rgba(212, 168, 8, 0.25) !important; }
       .carousel-item .feature-split-title { font-size: 22px !important; margin-bottom: 10px !important; }
       .carousel-item .feature-split-p { font-size: 14px !important; line-height: 1.5 !important; }
       .carousel-item .feature-split-icon { width: 44px !important; height: 44px !important; font-size: 22px !important; margin-bottom: 12px !important; border-radius: 12px !important; }
+      .carousel-hint {
+        display: flex !important;
+        justify-content: center;
+        align-items: center;
+        gap: 8px;
+        margin-top: 8px;
+        color: rgba(212, 168, 8, 0.9);
+        font-size: 13px;
+        font-weight: 500;
+      }
 
       /* Feature Split */
       .feature-split, .feature-split.reverse { flex-direction: column !important; gap: 32px; }
@@ -2055,9 +2108,12 @@
     }
 
     @media (max-width: 390px) {
-      .carousel-item { height: 65vh !important; }
+      .carousel-item { min-height: 480px !important; }
       .carousel-item .feature-split-title { font-size: 19px !important; }
     }
+
+    /* רמז גלילה בנייד — מוצג רק כשרוחב הצג קטן */
+    .carousel-hint { display: none; }
   </style>
 </head>
 
@@ -2193,6 +2249,11 @@
           </div>
         </div>
 
+      </div>
+      <div class="carousel-hint" aria-hidden="true">
+        <span>←</span>
+        <span>החליקו לצדדים</span>
+        <span>→</span>
       </div>
     </div>
   </section>
@@ -2573,7 +2634,17 @@
       
       function renderCarousel() {
         if (!carouselSection || carouselItems.length === 0) return;
-        
+
+        // בנייד — קרוסלת swipe אופקית עם snap, ללא טרנספורם תלת-מימדי
+        if (window.innerWidth <= 900) {
+          carouselItems.forEach((item) => {
+            item.style.transform = '';
+            item.style.opacity = '';
+            item.style.zIndex = '';
+          });
+          return;
+        }
+
         const rect = carouselSection.getBoundingClientRect();
         const scrollRange = rect.height - window.innerHeight;
         
