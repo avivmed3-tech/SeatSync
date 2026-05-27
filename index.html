@@ -2012,60 +2012,13 @@
       .scroll-indicator { display: none !important; }
       .flying-envelopes-container { display: none !important; }
 
-      /* Carousel — בנייד הופכים את ה-3D coverflow לערימה אנכית פשוטה */
-      .carousel-section {
-        height: auto !important;
-        padding: 30px 12px !important;
-      }
-      .carousel-sticky {
-        position: relative !important;
-        top: auto !important;
-        height: auto !important;
-        display: block !important;
-        overflow: visible !important;
-        perspective: none !important;
-      }
-      .carousel-container {
-        position: relative !important;
-        width: 100% !important;
-        height: auto !important;
-        display: flex !important;
-        flex-direction: column !important;
-        align-items: stretch !important;
-        gap: 20px;
-        padding: 0 !important;
-        transform-style: flat !important;
-        perspective: none !important;
-      }
-      .carousel-item {
-        position: relative !important;
-        width: 100% !important;
-        max-width: 100% !important;
-        height: auto !important;
-        min-height: 0 !important;
-        max-height: none !important;
-        transform: none !important;
-        opacity: 1 !important;
-        flex: 0 0 auto !important;
-        flex-direction: column !important;
-        border-radius: 18px !important;
-        margin: 0 !important;
-        box-shadow: 0 0 24px rgba(212, 168, 8, 0.25), 0 12px 30px rgba(0,0,0,0.6) !important;
-      }
-      .carousel-item .carousel-bg {
-        flex: 0 0 auto !important;
-        width: 100% !important;
-        aspect-ratio: 16 / 10;
-        min-height: 0 !important;
-      }
-      .carousel-item .carousel-bg .bg-main {
-        object-fit: cover !important;
-      }
-      .carousel-item .feature-split-text { flex: 0 0 auto !important; max-width: none !important; padding: 18px 20px !important; background: linear-gradient(180deg, #0a0a0a 0%, #050505 100%) !important; border-left: none !important; border-bottom: none !important; border-top: 1px solid rgba(212, 168, 8, 0.25) !important; }
-      .carousel-item .feature-split-title { font-size: 20px !important; margin-bottom: 8px !important; }
-      .carousel-item .feature-split-p { font-size: 14px !important; line-height: 1.55 !important; }
-      .carousel-item .feature-split-icon { width: 42px !important; height: 42px !important; font-size: 22px !important; margin-bottom: 10px !important; border-radius: 12px !important; }
-      .carousel-hint { display: none !important; }
+      /* Carousel */
+      .carousel-section { height: 500vh; }
+      .carousel-item { width: 90vw !important; height: 70vh !important; border-radius: 20px !important; flex-direction: column !important; }
+      .carousel-item .feature-split-text { flex: 0 0 auto !important; max-width: none !important; padding: 18px 20px !important; background: linear-gradient(180deg, #0a0a0a 0%, #050505 100%) !important; border-left: none !important; border-bottom: 1px solid rgba(212, 168, 8, 0.25) !important; }
+      .carousel-item .feature-split-title { font-size: 22px !important; margin-bottom: 10px !important; }
+      .carousel-item .feature-split-p { font-size: 14px !important; line-height: 1.5 !important; }
+      .carousel-item .feature-split-icon { width: 44px !important; height: 44px !important; font-size: 22px !important; margin-bottom: 12px !important; border-radius: 12px !important; }
 
       /* Feature Split */
       .feature-split, .feature-split.reverse { flex-direction: column !important; gap: 32px; }
@@ -2102,11 +2055,9 @@
     }
 
     @media (max-width: 390px) {
+      .carousel-item { height: 65vh !important; }
       .carousel-item .feature-split-title { font-size: 19px !important; }
     }
-
-    /* רמז גלילה — מוסתר כברירת מחדל ובנייד (לא בשימוש בערימה אנכית) */
-    .carousel-hint { display: none !important; }
   </style>
 </head>
 
@@ -2188,7 +2139,8 @@
             </p>
           </div>
           <div class="carousel-bg">
-            <iframe src="video/cards/rsvp-preview.html" class="bg-main" loading="lazy" title="RSVP Preview"></iframe>
+            <video class="bg-blur" autoplay muted loop playsinline preload="auto" src="video/cards/rsvp-preview.mp4"></video>
+            <video class="bg-main" autoplay muted loop playsinline preload="auto" src="video/cards/rsvp-preview.mp4"></video>
           </div>
         </div>
 
@@ -2622,17 +2574,7 @@
       
       function renderCarousel() {
         if (!carouselSection || carouselItems.length === 0) return;
-
-        // בנייד — קרוסלת swipe אופקית עם snap, ללא טרנספורם תלת-מימדי
-        if (window.innerWidth <= 900) {
-          carouselItems.forEach((item) => {
-            item.style.transform = '';
-            item.style.opacity = '';
-            item.style.zIndex = '';
-          });
-          return;
-        }
-
+        
         const rect = carouselSection.getBoundingClientRect();
         const scrollRange = rect.height - window.innerHeight;
         
