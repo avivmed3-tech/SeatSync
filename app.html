@@ -5620,6 +5620,16 @@
         }
       }, [sentSet, event?.id]);
 
+      // Persist activeRound ID to sessionStorage
+      useEffect(() => {
+        if (event?.id) {
+          try {
+            if (activeRound?.id) sessionStorage.setItem(`seatsync-active-round-${event.id}`, activeRound.id);
+            else sessionStorage.removeItem(`seatsync-active-round-${event.id}`);
+          } catch {}
+        }
+      }, [activeRound?.id, event?.id]);
+
       // Restore view state from sessionStorage (so returning from WhatsApp keeps the send screen)
       const [view, setView] = useState(() => {
         try {
@@ -5674,7 +5684,23 @@
         client.from('message_rounds').select('*')
           .eq('event_id', event.id)
           .order('round_number', { ascending: false })
-          .then(({ data }) => { setRounds(data || []); });
+          .then(({ data }) => {
+            setRounds(data || []);
+            // Restore active round from sessionStorage if view is 'send'
+            try {
+              const savedRoundId = sessionStorage.getItem(`seatsync-active-round-${event.id}`);
+              if (savedRoundId && view === 'send') {
+                const savedRound = (data || []).find(r => r.id === savedRoundId);
+                if (savedRound) {
+                  setActiveRound(savedRound);
+                  setTemplate(savedRound.message_template);
+                  setChannel(savedRound.channel || 'whatsapp');
+                  setRecipientFilter(savedRound.target_filter || 'all');
+                  loadSentForRound(savedRoundId);
+                }
+              }
+            } catch {}
+          });
         client.from('tables').select('id,name')
           .eq('event_id', event.id)
           .then(({ data }) => { setTables(data || []); });
@@ -5767,6 +5793,14 @@
       const markAllSent = () => {
         setSentSet(new Set(recipients.map(g => g.id)));
         addToast(`סומנו ${recipients.length} הודעות כנשלחו ✓`, 'success');
+      };
+
+      const loadSentForRound = async (roundId) => {
+        if (!roundId || !client || !event?.id) { setSentSet(new Set()); return; }
+        const { data } = await client.from('messages').select('guest_id').eq('round_id', roundId);
+        const ids = new Set((data || []).map(m => m.guest_id));
+        setSentSet(ids);
+        try { sessionStorage.setItem(`seatsync-sent-${event.id}`, JSON.stringify([...ids])); } catch {}
       };
 
       const sentCount = recipients.filter(g => sentSet.has(g.id)).length;
@@ -5882,7 +5916,7 @@
                               <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{new Date(r.sent_at).toLocaleDateString('he-IL')} · {r.total_sent || 0} נשלחו</div>
                             </div>
                           </div>
-                          <button className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 12px' }} onClick={() => { setActiveRound(r); setTemplate(r.message_template); setChannel(r.channel || 'whatsapp'); setRecipientFilter(r.target_filter || 'all'); setView('send'); setSentSet(new Set()); }}>
+                          <button className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 12px' }} onClick={() => { setActiveRound(r); setTemplate(r.message_template); setChannel(r.channel || 'whatsapp'); setRecipientFilter(r.target_filter || 'all'); setView('send'); loadSentForRound(r.id); }}>
                             <Icon name="RotateCw" size={14} />שלח שוב
                           </button>
                         </div>
@@ -5903,7 +5937,7 @@
                 {!isPro && rounds.length >= limits.messageRounds && <ProBadge style={{ marginRight: 4 }} />}
               </button>
               {rounds.map(r => (
-                <button key={r.id} className={`round-tab ${activeRound?.id === r.id ? 'active' : ''}`} onClick={() => { setActiveRound(r); setView('send'); setTemplate(r.message_template); setChannel(r.channel || 'whatsapp'); setRecipientFilter(r.target_filter || 'all'); setSentSet(new Set()); }}>
+                <button key={r.id} className={`round-tab ${activeRound?.id === r.id ? 'active' : ''}`} onClick={() => { setActiveRound(r); setView('send'); setTemplate(r.message_template); setChannel(r.channel || 'whatsapp'); setRecipientFilter(r.target_filter || 'all'); loadSentForRound(r.id); }}>
                   <Icon name="MessageSquare" size={13} />סבב {r.round_number} <span style={{ fontSize: 11, opacity: 0.8 }}>({r.total_sent || 0})</span>
                 </button>
               ))}
@@ -6214,7 +6248,7 @@
                         <button
                           className="btn btn-secondary"
                           style={{ fontSize: 12, padding: '6px 12px' }}
-                          onClick={() => { setActiveRound(r); setTemplate(r.message_template); setChannel(r.channel || 'whatsapp'); setRecipientFilter(r.target_filter || 'all'); setView('send'); }}
+                          onClick={() => { setActiveRound(r); setTemplate(r.message_template); setChannel(r.channel || 'whatsapp'); setRecipientFilter(r.target_filter || 'all'); setView('send'); loadSentForRound(r.id); }}
                         >
                           <Icon name="RotateCw" size={14} />
                           שלח שוב
