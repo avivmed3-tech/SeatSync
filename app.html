@@ -5584,9 +5584,10 @@
     }
 
     function MessagesPage({ event }) {
-      const { client } = useContext(SupabaseContext);
+      const { client, config } = useContext(SupabaseContext);
       const { addToast } = useContext(ToastContext);
-      const { limits, isPro } = useContext(PlanContext);
+      const { limits, isPro, isAdmin } = useContext(PlanContext);
+      const [smsSending, setSmsSending] = useState(false);
 
       const [guests, setGuests] = useState([]);
       const [rounds, setRounds] = useState([]);
@@ -5795,6 +5796,64 @@
         addToast(`סומנו ${recipients.length} הודעות כנשלחו ✓`, 'success');
       };
 
+      // One-click bulk SMS send via Twilio (server-side edge function).
+      // Unlike WhatsApp (which requires a manual tap per guest), this dispatches
+      // every unsent recipient in a single request — no guest-by-guest sending.
+      const handleBulkSendSMS = async () => {
+        const targets = recipients.filter(g => !sentSet.has(g.id) && g.phone);
+        if (targets.length === 0) { addToast('אין נמענים עם מספר טלפון לשליחה', 'info'); return; }
+        if (!template.trim()) { addToast('אין תבנית הודעה לשליחה', 'error'); return; }
+        setSmsSending(true);
+        try {
+          const { data: { session } } = await client.auth.getSession();
+          if (!session) throw new Error('יש להתחבר מחדש');
+
+          const guestsPayload = targets.map(g => {
+            let p = (g.phone || '').replace(/\D/g, '');
+            if (p.startsWith('0')) p = '+972' + p.substring(1);
+            else if (p.startsWith('972')) p = '+' + p;
+            else if (p && !p.startsWith('+')) p = '+972' + p;
+            return {
+              id: g.id,
+              phone: p,
+              event_id: g.event_id || event.id,
+              guest_name: g.name,
+              message: previewMessage(g),
+            };
+          });
+
+          const res = await fetch(`${config.url}/functions/v1/trigger-communication`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer ' + session.access_token,
+            },
+            body: JSON.stringify({
+              type: 'sms',
+              payload: { guests: guestsPayload, roundId: activeRound?.id || null, eventId: event.id },
+            }),
+          });
+          const result = await res.json();
+          if (!res.ok) throw new Error(result.error || result.message || 'שגיאה בשליחת ההודעות');
+
+          // The edge function already wrote the individual `messages` rows and
+          // updated the round total — here we only sync local UI state.
+          const newlySent = (result.sentGuestIds && result.sentGuestIds.length)
+            ? result.sentGuestIds
+            : targets.map(t => t.id);
+          setSentSet(s => new Set([...s, ...newlySent]));
+          if (activeRound) {
+            setActiveRound(r => r ? { ...r, total_sent: (r.total_sent || 0) + newlySent.length } : r);
+          }
+          addToast(result.message || `נשלחו ${newlySent.length} הודעות SMS ✓`, result.failed > 0 ? 'info' : 'success');
+        } catch (err) {
+          console.error(err);
+          addToast(err.message, 'error');
+        } finally {
+          setSmsSending(false);
+        }
+      };
+
       const loadSentForRound = async (roundId) => {
         if (!roundId || !client || !event?.id) { setSentSet(new Set()); return; }
         const { data } = await client.from('messages').select('guest_id').eq('round_id', roundId);
@@ -5992,9 +6051,12 @@
               {/* Channel */}
               <div className="card">
                 <div className="card-title" style={{ marginBottom: 12 }}>ערוץ שליחה</div>
-                <div style={{ display: 'flex', gap: 10 }}>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                   <button className={`channel-btn ${channel === 'whatsapp' ? 'active-wa' : ''}`} onClick={() => setChannel('whatsapp')}>
                     <span style={{ fontSize: 22 }}>💬</span><span>WhatsApp</span><span style={{ fontSize: 11, opacity: 0.7 }}>חינמי</span>
+                  </button>
+                  <button className={`channel-btn ${channel === 'sms' ? 'active-wa' : ''}`} onClick={() => setChannel('sms')}>
+                    <Icon name="MessageSquare" size={20} /><span>SMS</span><span style={{ fontSize: 11, opacity: 0.7 }}>שליחה אוטומטית</span>
                   </button>
                   <button className={`channel-btn ${channel === 'rsvp' ? 'active-rsvp' : ''}`} onClick={() => { if (!isPro) { setUpsellFeature('rsvpLink'); return; } setChannel('rsvp'); }} style={!isPro ? { opacity: 0.7 } : {}}>
                     <Icon name="Link" size={20} /><span>RSVP Link</span>{isPro ? <span style={{ fontSize: 11, opacity: 0.7 }}>ללא הודעה</span> : <ProBadge />}
@@ -6082,8 +6144,9 @@
           {/* ── SEND VIEW ── */}
           {view === 'send' && (
             <div>
-              {/* When invitation image exists and sendMode is image_then_text: use ImageShareStep */}
-              {sendMode === 'image_then_text' && invitationUrl && (
+              {/* When invitation image exists and sendMode is image_then_text: use ImageShareStep.
+                  SMS can't carry the invitation image, so it always uses the text flow below. */}
+              {sendMode === 'image_then_text' && invitationUrl && channel !== 'sms' && (
                 <ImageShareStep
                   invitationUrl={invitationUrl}
                   recipients={recipients}
@@ -6098,8 +6161,8 @@
                 />
               )}
 
-              {/* Text-only mode — regular wa.me flow */}
-              {(sendMode === 'text_only' || !invitationUrl) && (
+              {/* Text-only mode — regular wa.me flow (also used for the SMS channel) */}
+              {(sendMode === 'text_only' || !invitationUrl || channel === 'sms') && (
                 <div>
                   {/* Sticky progress header */}
                   <div style={{ position: 'sticky', top: 0, zIndex: 10, background: 'var(--bg-primary)', paddingBottom: 8 }}>
@@ -6160,6 +6223,34 @@
                       />
                     </div>
                   )}
+
+                  {/* SMS channel — one-click bulk send via Twilio (no per-guest tapping) */}
+                  {channel === 'sms' && (() => {
+                    const smsTargets = recipients.filter(g => !sentSet.has(g.id) && g.phone);
+                    return (
+                      <div style={{ marginBottom: 14 }}>
+                        <div style={{ padding: '10px 14px', background: 'rgba(59,130,246,0.08)', border: '1px solid rgba(59,130,246,0.2)', borderRadius: 'var(--radius-sm)', fontSize: 13, color: '#1d4ed8', marginBottom: 12, display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+                          <span style={{ fontSize: 18, lineHeight: 1 }}>⚡</span>
+                          <div>שליחה אוטומטית לכל הנמענים בבת אחת דרך מספר ה-SMS שלכם — בלי לשלוח אורח-אורח. ההזמנה תוצג בדף ה-RSVP (לינק נשלח בהודעה).</div>
+                        </div>
+                        <button
+                          className="btn btn-primary"
+                          style={{ width: '100%', justifyContent: 'center', padding: '14px', fontSize: 15 }}
+                          disabled={smsSending || smsTargets.length === 0}
+                          onClick={handleBulkSendSMS}
+                        >
+                          {smsSending
+                            ? <><Icon name="Loader" size={18} /> שולח...</>
+                            : <><Icon name="Send" size={18} /> שלח את כל ההזמנות עכשיו ({smsTargets.length})</>}
+                        </button>
+                        {!isAdmin && (
+                          <div style={{ fontSize: 12, color: 'var(--text-tertiary)', textAlign: 'center', marginTop: 8 }}>
+                            כל הודעת SMS צורכת קרדיט אחד
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   <div className="filter-chips" style={{ marginBottom: 12 }}>
                     {FILTER_OPTIONS.map(f => (

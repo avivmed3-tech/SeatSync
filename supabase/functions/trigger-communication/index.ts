@@ -41,11 +41,16 @@ serve(async (req) => {
 
     const { type, payload } = await req.json()
     // type: 'call' | 'sms'
-    // payload: { phone: string, guestId: string, eventId: string, message?: string }
+    // payload: {
+    //   guests: Array<{ id, phone, event_id, guest_name?, event_name?, event_type?, message? }>,
+    //   roundId?: string   // message_rounds row to attach SMS messages to (optional)
+    // }
 
     if (!payload || !payload.guests || !Array.isArray(payload.guests)) {
         throw new Error('Invalid payload. Expected array of guests.')
     }
+
+    const roundId = payload.roundId ?? null
 
     // 1. Check user credits and permissions
     // Get profiles to check credits + admin flag
@@ -62,52 +67,35 @@ serve(async (req) => {
     const isAdmin = user.email === 'avivmed3@gmail.com' && profile.is_admin === true
 
     const requiredCredits = payload.guests.length
+    const updateColumn = type === 'call' ? 'call_credits' : 'sms_credits'
 
+    // Pre-flight balance check: must be able to cover every guest we attempt.
+    // Actual deduction happens AFTER dispatch, based on how many actually succeeded.
     if (!isAdmin) {
-      if (type === 'call' && profile.call_credits < requiredCredits) {
-        throw new Error('Not enough Call Credits.')
-      }
-      if (type === 'sms' && profile.sms_credits < requiredCredits) {
-        throw new Error('Not enough SMS Credits.')
+      if (profile[updateColumn] < requiredCredits) {
+        throw new Error(type === 'call' ? 'Not enough Call Credits.' : 'Not enough SMS Credits.')
       }
     }
 
-    // 2. We use the service_role key to update credits securely
+    // We use the service_role key to update credits + write message rows securely.
     const supabaseAdmin = createClient(
       Deno.env.get('SUPABASE_URL') ?? '',
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
     )
 
-    // Deduct credits (skip for admin)
-    const updateColumn = type === 'call' ? 'call_credits' : 'sms_credits'
+    // 2. TRIGGER VAPI OR TWILIO
+    // We collect per-guest results so a single failure doesn't abort the whole
+    // batch (important for one-click bulk RSVP sends).
+    let successfulDispatches = 0
+    const sentGuestIds: string[] = []
+    const failedGuestIds: string[] = []
 
-    if (!isAdmin) {
-      const newCreditBalance = profile[updateColumn] - requiredCredits
-      const { error: updateError } = await supabaseAdmin
-        .from('profiles')
-        .update({ [updateColumn]: newCreditBalance })
-        .eq('id', user.id)
-      if (updateError) throw new Error('Failed to deduct credits')
-    }
-    
-    // Log transaction
-    await supabaseAdmin.from('transactions').insert({
-        user_id: user.id,
-        type: `usage_${type}`,
-        amount: requiredCredits,
-        notes: `Triggered ${requiredCredits} ${type}s`
-    })
-
-    // 3. TRIGGER VAPI OR TWILIO
-    let successfulDispatches = 0;
-    
     for (const guest of payload.guests) {
         if (type === 'call') {
             // Trigger VAPI
             const vapiKey = Deno.env.get('VAPI_PRIVATE_KEY')
             if (!vapiKey) console.error('VAPI_PRIVATE_KEY not set')
-            
-            // Example vapi payload
+
             const vapiRes = await fetch('https://api.vapi.ai/call/phone', {
                 method: 'POST',
                 headers: {
@@ -133,42 +121,117 @@ serve(async (req) => {
                         }
                     }
                 })
-            });
+            })
             if (!vapiRes.ok) {
-                const errText = await vapiRes.text();
-                throw new Error(`VAPI השלילי: ${errText.substring(0, 100)}`);
+                const errText = await vapiRes.text()
+                throw new Error(`VAPI השלילי: ${errText.substring(0, 100)}`)
             }
-           successfulDispatches++;
+            successfulDispatches++
+            sentGuestIds.push(guest.id)
         } else if (type === 'sms') {
-            // Trigger Twilio
+            // Trigger Twilio SMS
             const accountSid = Deno.env.get('TWILIO_ACCOUNT_SID')
             const authToken = Deno.env.get('TWILIO_AUTH_TOKEN')
             const twilioNumber = Deno.env.get('TWILIO_PHONE_NUMBER')
-            
-            if (!accountSid || !authToken) console.error('Twilio credentials not set')
-            
-            /*
+
+            if (!accountSid || !authToken || !twilioNumber) {
+                throw new Error('Twilio is not configured. Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_PHONE_NUMBER.')
+            }
+
             const twilioUrl = `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`
-            const data = new URLSearchParams()
-            data.append('To', guest.phone)
-            data.append('From', twilioNumber)
-            data.append('Body', payload.message || `Hi ${guest.name}, Please RSVP!`)
-            
-            await fetch(twilioUrl, {
-                method: 'POST',
-                headers: {
-                    'Authorization': 'Basic ' + btoa(`${accountSid}:${authToken}`),
-                    'Content-Type': 'application/x-www-form-urlencoded'
-                },
-                body: data
-            })
-            */
-            successfulDispatches++;
+            const body = new URLSearchParams()
+            body.append('To', guest.phone)
+            body.append('From', twilioNumber)
+            body.append('Body', guest.message || `שלום ${guest.guest_name || ''}, נא לאשר הגעה.`)
+
+            let ok = false
+            let errDetail = ''
+            try {
+                const twRes = await fetch(twilioUrl, {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': 'Basic ' + btoa(`${accountSid}:${authToken}`),
+                        'Content-Type': 'application/x-www-form-urlencoded'
+                    },
+                    body
+                })
+                ok = twRes.ok
+                if (!ok) {
+                    const txt = await twRes.text()
+                    errDetail = txt.substring(0, 200)
+                    console.error('Twilio send failed', guest.phone, errDetail)
+                }
+            } catch (e) {
+                errDetail = String(e).substring(0, 200)
+                console.error('Twilio fetch error', guest.phone, errDetail)
+            }
+
+            // Record the individual message so the app's send progress / history
+            // reflects exactly what was dispatched (using service_role bypasses RLS).
+            if (guest.id && guest.event_id) {
+                await supabaseAdmin.from('messages').insert({
+                    event_id: guest.event_id,
+                    guest_id: guest.id,
+                    round_id: roundId,
+                    channel: 'sms',
+                    message_text: guest.message || null,
+                    status: ok ? 'sent' : 'failed',
+                })
+            }
+
+            if (ok) {
+                successfulDispatches++
+                sentGuestIds.push(guest.id)
+            } else {
+                failedGuestIds.push(guest.id)
+            }
         }
     }
 
+    // 3. Deduct credits for what actually went out (skip for admin) + log it.
+    if (!isAdmin && successfulDispatches > 0) {
+      const newCreditBalance = profile[updateColumn] - successfulDispatches
+      const { error: updateError } = await supabaseAdmin
+        .from('profiles')
+        .update({ [updateColumn]: newCreditBalance })
+        .eq('id', user.id)
+      if (updateError) throw new Error('Failed to deduct credits')
+    }
+
+    if (successfulDispatches > 0) {
+      await supabaseAdmin.from('transactions').insert({
+          user_id: user.id,
+          type: `usage_${type}`,
+          amount: successfulDispatches,
+          notes: `Triggered ${successfulDispatches} ${type}s`
+      })
+    }
+
+    // Keep the round's total_sent in sync for SMS bulk sends.
+    if (type === 'sms' && roundId && sentGuestIds.length > 0) {
+      const { data: roundRow } = await supabaseAdmin
+        .from('message_rounds')
+        .select('total_sent')
+        .eq('id', roundId)
+        .single()
+      if (roundRow) {
+        await supabaseAdmin
+          .from('message_rounds')
+          .update({ total_sent: (roundRow.total_sent || 0) + sentGuestIds.length })
+          .eq('id', roundId)
+      }
+    }
+
+    const failedNote = failedGuestIds.length > 0 ? ` (${failedGuestIds.length} נכשלו)` : ''
     return new Response(
-      JSON.stringify({ success: true, message: `Dispatched ${successfulDispatches} ${type}s securely.` }),
+      JSON.stringify({
+        success: true,
+        sent: successfulDispatches,
+        failed: failedGuestIds.length,
+        sentGuestIds,
+        failedGuestIds,
+        message: `נשלחו ${successfulDispatches} ${type === 'sms' ? 'הודעות SMS' : 'שיחות'}${failedNote}.`,
+      }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 200 }
     )
   } catch (error) {
