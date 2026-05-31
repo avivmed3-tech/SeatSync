@@ -4540,44 +4540,66 @@
       
       const handleCallAI = async () => {
         const ids = [...selected];
+
+        // VAPI requires phone numbers in E.164 format (+972...). Returns '' when
+        // the value can't be turned into a plausible number.
+        const toE164 = (raw) => {
+          const digits = String(raw || '').replace(/\D/g, '');
+          if (!digits) return '';
+          if (digits.startsWith('972')) return '+' + digits;
+          if (digits.startsWith('0')) return '+972' + digits.slice(1);
+          if (digits.length === 9) return '+972' + digits; // bare subscriber number
+          return '+' + digits;
+        };
+
+        const hebrewTypes = { wedding: 'חתונה', brit: 'ברית', brita: 'בריתה', bar_mitzvah: 'בר מצווה', bat_mitzvah: 'בת מצווה', henna: 'חינה' };
+
+        // Only dispatch guests that have a usable phone. A guest with an empty or
+        // too-short number produces an invalid E.164 string, which makes VAPI
+        // reject the entire batch (after credits were already deducted).
+        const callable = [];
+        let skipped = 0;
+        for (const g of guests.filter(g => ids.includes(g.id))) {
+          const phone = toE164(g.phone);
+          if (phone.replace(/\D/g, '').length < 11) { skipped++; continue; }
+          callable.push({
+            id: g.id,
+            phone,
+            event_id: g.event_id || event.id,
+            guest_name: g.name,
+            event_name: event.name,
+            event_type: hebrewTypes[event.event_type] || 'אירוע'
+          });
+        }
+
+        if (callable.length === 0) {
+          addToast('לא נמצאו מספרי טלפון תקינים בנבחרים', 'error');
+          return;
+        }
+
         try {
           const { data: { session } } = await client.auth.getSession();
           if (!session) throw new Error('Not logged in');
-          
-          addToast('מאתחל שיחות AI...', 'info');
+
+          addToast(
+            skipped > 0
+              ? `מאתחל ${callable.length} שיחות AI (${skipped} דולגו - טלפון לא תקין)...`
+              : 'מאתחל שיחות AI...',
+            'info'
+          );
           const res = await fetch(`${config.url}/functions/v1/trigger-communication`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               'Authorization': 'Bearer ' + session.access_token
             },
-            body: JSON.stringify({ 
-              type: 'call', 
-              payload: { 
-                guests: guests.filter(g => ids.includes(g.id)).map(g => { 
-                  let p = (g.phone || '').replace(/\D/g, ''); 
-                  if (p.startsWith('0')) p = '+972' + p.substring(1); 
-                  else if (p.startsWith('972')) p = '+' + p; 
-                  else if (p && !p.startsWith('+')) p = '+972' + p; 
-                  
-                  const hebrewTypes = { wedding: 'חתונה', brit: 'ברית', brita: 'בריתה', bar_mitzvah: 'בר מצווה', bat_mitzvah: 'בת מצווה', henna: 'חינה' };
-                  return { 
-                    id: g.id, 
-                    phone: p, 
-                    event_id: g.event_id || event.id,
-                    guest_name: g.name,
-                    event_name: event.name,
-                    event_type: hebrewTypes[event.event_type] || 'אירוע'
-                  }; 
-                }) 
-              } 
-            })
+            body: JSON.stringify({ type: 'call', payload: { guests: callable } })
           });
-          
+
           const result = await res.json();
           if(!res.ok) throw new Error(result.error || result.message || JSON.stringify(result));
-          
-          addToast(result.message || 'השיחות הוזנו למערכת בהצלחה', 'success');
+
+          addToast(result.message || `התחילו ${callable.length} שיחות בהצלחה`, 'success');
           setSelected(new Set());
         } catch(err) {
           console.error(err);
