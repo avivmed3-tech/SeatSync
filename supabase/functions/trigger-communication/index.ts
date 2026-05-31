@@ -6,6 +6,36 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
+// VAPI (and Twilio) require phone numbers in E.164 format, e.g. +972501234567.
+// Guest phones are typically stored in Israeli local format (0501234567), so we
+// normalize here before dispatching. Returns null when the number can't be
+// turned into a plausible E.164 string so the caller can skip it gracefully.
+function toE164(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  // Keep a leading +, drop everything else that isn't a digit.
+  const hasPlus = String(raw).trim().startsWith('+')
+  let digits = String(raw).replace(/\D/g, '')
+  if (!digits) return null
+
+  if (hasPlus) {
+    // Already international (e.g. +972...). Trust the country code as given.
+    return '+' + digits
+  }
+  if (digits.startsWith('972')) {
+    return '+' + digits
+  }
+  if (digits.startsWith('0')) {
+    // Israeli local format: 0501234567 -> +972501234567
+    return '+972' + digits.slice(1)
+  }
+  // Bare subscriber number (e.g. 501234567) -> assume Israel.
+  if (digits.length === 9) {
+    return '+972' + digits
+  }
+  // Anything else: best effort, prefix with + so VAPI at least gets E.164 shape.
+  return '+' + digits
+}
+
 serve(async (req) => {
   // Handle CORS preflight
   if (req.method === 'OPTIONS') {
@@ -106,7 +136,15 @@ serve(async (req) => {
             // Trigger VAPI
             const vapiKey = Deno.env.get('VAPI_PRIVATE_KEY')
             if (!vapiKey) console.error('VAPI_PRIVATE_KEY not set')
-            
+
+            // VAPI requires E.164 format (+972...). Skip numbers we can't normalize
+            // instead of failing the whole batch with a 400.
+            const e164Phone = toE164(guest.phone)
+            if (!e164Phone) {
+                console.error('Skipping guest with invalid phone:', guest.id, guest.phone)
+                continue
+            }
+
             // Example vapi payload
             const vapiRes = await fetch('https://api.vapi.ai/call/phone', {
                 method: 'POST',
@@ -116,7 +154,7 @@ serve(async (req) => {
                 },
                 body: JSON.stringify({
                     assistantId: '32b612b7-a2bb-47b1-bbdc-c30ad7bd6315',
-                    customer: { number: guest.phone },
+                    customer: { number: e164Phone },
                     phoneNumberId: '60a6aa47-877f-45df-937c-c5b245878a18',
                     metadata: {
                         guestId: guest.id,

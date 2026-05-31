@@ -18,6 +18,21 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <script>
+    (function () {
+      var isMobile = window.matchMedia('(max-width: 768px)').matches;
+      var videoSrc = isMobile ? 'video/hero-seatsync-mobile.mp4' : 'video/hero-seatsync.mp4';
+      var posterSrc = isMobile ? 'video/hero-poster-mobile.jpg' : 'video/hero-poster.jpg';
+      window.__heroVideoSrc = videoSrc;
+      window.__heroPosterSrc = posterSrc;
+      var poster = document.createElement('link');
+      poster.rel = 'preload'; poster.as = 'image'; poster.href = posterSrc; poster.setAttribute('fetchpriority', 'high');
+      document.head.appendChild(poster);
+      var video = document.createElement('link');
+      video.rel = 'preload'; video.as = 'video'; video.type = 'video/mp4'; video.href = videoSrc; video.setAttribute('fetchpriority', 'high');
+      document.head.appendChild(video);
+    })();
+  </script>
   <link
     href="https://fonts.googleapis.com/css2?family=Heebo:wght@300;400;500;600;700;800;900&family=Playfair+Display:wght@600;700;800&family=Frank+Ruhl+Libre:wght@400;500;700;900&display=swap"
     rel="stylesheet" />
@@ -2007,7 +2022,7 @@
         min-height: calc(100vh - 56px) !important;
         min-height: calc(100svh - 56px) !important;
       }
-      .hero-bg-video { object-fit: contain !important; opacity: 1 !important; }
+      .hero-bg-video { object-fit: cover !important; object-position: center center !important; opacity: 1 !important; width: 100% !important; height: 100% !important; }
       .hero-voxr .hero-actions .btn-lg { font-size: 16px !important; padding: 14px 28px !important; }
       .scroll-indicator { display: none !important; }
       .flying-envelopes-container { display: none !important; }
@@ -2106,7 +2121,15 @@
     <h1 class="visually-hidden" style="display:none;">SeatSync</h1>
 
     <div style="flex-grow: 1;"></div>
-    <video autoplay muted playsinline class="hero-bg-video" src="video/אנימציית_טקסט_SeatSync_מזהב.mp4"></video>
+    <video id="heroVideo" autoplay muted playsinline preload="auto" fetchpriority="high" class="hero-bg-video"></video>
+    <script>
+      (function () {
+        var v = document.getElementById('heroVideo');
+        if (!v) return;
+        v.poster = window.__heroPosterSrc || 'video/hero-poster.jpg';
+        v.src = window.__heroVideoSrc || 'video/hero-seatsync.mp4';
+      })();
+    </script>
     
     <!-- FLYING ENVELOPES 3D -->
     <div class="flying-envelopes-container" id="flyingEnvelopes"></div>
@@ -2139,7 +2162,8 @@
             </p>
           </div>
           <div class="carousel-bg">
-            <iframe src="video/cards/rsvp-preview.html" class="bg-main" loading="lazy" title="RSVP Preview"></iframe>
+            <video class="bg-blur" autoplay muted loop playsinline preload="auto" src="video/cards/rsvp-preview.mp4"></video>
+            <video class="bg-main" autoplay muted loop playsinline preload="auto" src="video/cards/rsvp-preview.mp4"></video>
           </div>
         </div>
 

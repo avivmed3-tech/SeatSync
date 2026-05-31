@@ -3651,6 +3651,11 @@
 
       const handleSubmit = () => {
         const errs = validate();
+        const normalized = VALIDATION.normalizePhone(form.phone);
+        const isDup = !!normalized && existingPhones.some(p =>
+          p.phone === normalized && p.id !== (guest?.id || '')
+        );
+        if (isDup) errs.phone = 'מספר טלפון כבר קיים ברשימת האורחים';
         setErrors(errs);
         if (Object.keys(errs).length > 0) return;
         onSave({
@@ -4446,6 +4451,14 @@
           setUpsellFeature('guests');
           return;
         }
+        // Phone duplicate check — never allow two guests with the same phone
+        if (form.phone) {
+          const normalized = VALIDATION.normalizePhone(form.phone);
+          if (normalized && guests.some(g => VALIDATION.normalizePhone(g.phone) === normalized)) {
+            addToast('מספר טלפון כבר קיים ברשימת האורחים', 'error');
+            return;
+          }
+        }
         const { data, error } = await client.from('guests').insert({
           ...form,
           event_id: event.id,
@@ -4462,6 +4475,14 @@
 
       // Edit guest
       const handleEdit = async (form) => {
+        // Phone duplicate check — never allow two guests with the same phone
+        if (form.phone) {
+          const normalized = VALIDATION.normalizePhone(form.phone);
+          if (normalized && guests.some(g => g.id !== editGuest.id && VALIDATION.normalizePhone(g.phone) === normalized)) {
+            addToast('מספר טלפון כבר קיים ברשימת האורחים', 'error');
+            return;
+          }
+        }
         const { data, error } = await client.from('guests').update(form).eq('id', editGuest.id).select().single();
         if (error) addToast('שגיאה בעדכון אורח', 'error');
         else {
@@ -4519,44 +4540,66 @@
       
       const handleCallAI = async () => {
         const ids = [...selected];
+
+        // VAPI requires phone numbers in E.164 format (+972...). Returns '' when
+        // the value can't be turned into a plausible number.
+        const toE164 = (raw) => {
+          const digits = String(raw || '').replace(/\D/g, '');
+          if (!digits) return '';
+          if (digits.startsWith('972')) return '+' + digits;
+          if (digits.startsWith('0')) return '+972' + digits.slice(1);
+          if (digits.length === 9) return '+972' + digits; // bare subscriber number
+          return '+' + digits;
+        };
+
+        const hebrewTypes = { wedding: 'חתונה', brit: 'ברית', brita: 'בריתה', bar_mitzvah: 'בר מצווה', bat_mitzvah: 'בת מצווה', henna: 'חינה' };
+
+        // Only dispatch guests that have a usable phone. A guest with an empty or
+        // too-short number produces an invalid E.164 string, which makes VAPI
+        // reject the entire batch (after credits were already deducted).
+        const callable = [];
+        let skipped = 0;
+        for (const g of guests.filter(g => ids.includes(g.id))) {
+          const phone = toE164(g.phone);
+          if (phone.replace(/\D/g, '').length < 11) { skipped++; continue; }
+          callable.push({
+            id: g.id,
+            phone,
+            event_id: g.event_id || event.id,
+            guest_name: g.name,
+            event_name: event.name,
+            event_type: hebrewTypes[event.event_type] || 'אירוע'
+          });
+        }
+
+        if (callable.length === 0) {
+          addToast('לא נמצאו מספרי טלפון תקינים בנבחרים', 'error');
+          return;
+        }
+
         try {
           const { data: { session } } = await client.auth.getSession();
           if (!session) throw new Error('Not logged in');
-          
-          addToast('מאתחל שיחות AI...', 'info');
+
+          addToast(
+            skipped > 0
+              ? `מאתחל ${callable.length} שיחות AI (${skipped} דולגו - טלפון לא תקין)...`
+              : 'מאתחל שיחות AI...',
+            'info'
+          );
           const res = await fetch(`${config.url}/functions/v1/trigger-communication`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               'Authorization': 'Bearer ' + session.access_token
             },
-            body: JSON.stringify({ 
-              type: 'call', 
-              payload: { 
-                guests: guests.filter(g => ids.includes(g.id)).map(g => { 
-                  let p = (g.phone || '').replace(/\D/g, ''); 
-                  if (p.startsWith('0')) p = '+972' + p.substring(1); 
-                  else if (p.startsWith('972')) p = '+' + p; 
-                  else if (p && !p.startsWith('+')) p = '+972' + p; 
-                  
-                  const hebrewTypes = { wedding: 'חתונה', brit: 'ברית', brita: 'בריתה', bar_mitzvah: 'בר מצווה', bat_mitzvah: 'בת מצווה', henna: 'חינה' };
-                  return { 
-                    id: g.id, 
-                    phone: p, 
-                    event_id: g.event_id || event.id,
-                    guest_name: g.name,
-                    event_name: event.name,
-                    event_type: hebrewTypes[event.event_type] || 'אירוע'
-                  }; 
-                }) 
-              } 
-            })
+            body: JSON.stringify({ type: 'call', payload: { guests: callable } })
           });
-          
+
           const result = await res.json();
           if(!res.ok) throw new Error(result.error || result.message || JSON.stringify(result));
-          
-          addToast(result.message || 'השיחות הוזנו למערכת בהצלחה', 'success');
+
+          addToast(result.message || `התחילו ${callable.length} שיחות בהצלחה`, 'success');
           setSelected(new Set());
         } catch(err) {
           console.error(err);
@@ -5099,14 +5142,14 @@
 
     // Default message templates — invitation image is sent separately, NOT as a link in the message
     const DEFAULT_TEMPLATES = {
-      wedding: 'שלום {שם}! 🎉\nאנחנו שמחים להזמין אותך לחתונה שלנו!\n\n📅 {תאריך}\n📍 {מקום}\n\nלאישור הגעה:\n{לינק_rsvp}\n\nבברכה ♥',
-      bar_mitzvah: 'שלום {שם}! ✡️\nנשמח לחגוג איתך את שמחתנו!\n\n📅 {תאריך}\n📍 {מקום}\n\nלאישור הגעה:\n{לינק_rsvp}',
-      brit_mila: 'שלום {שם}! 👶\nבשעה טובה! נשמח לראותכם בברית!\n\n📅 {תאריך}\n📍 {מקום}\n\nלאישור הגעה:\n{לינק_rsvp}\n\nמזל טוב! 🎉',
-      brit_bat: 'שלום {שם}! 👶\nבשעה טובה! נשמח לראותכם בבריתה!\n\n📅 {תאריך}\n📍 {מקום}\n\nלאישור הגעה:\n{לינק_rsvp}\n\nמזל טוב! 🎉',
-      corporate: 'שלום {שם},\nהנך מוזמן/ת לאירוע:\n\n📅 {תאריך}\n📍 {מקום}\n\nלאישור הגעה:\n{לינק_rsvp}\n\nבברכה',
-      reminder: 'היי {שם} 👋\nרק רצינו לוודא — קיבלת את ההזמנה שלנו?\n\n📅 {תאריך} | 📍 {מקום}\n\nנשמח שתעדכן:\n{לינק_rsvp}\n\nתודה! ♥',
-      reminder_table: 'היי {שם} 👋\nתזכורת — האירוע שלנו מתקרב!\n\n📅 {תאריך}\n📍 {מקום}\n🪑 שולחן: {שולחן}\n\nנתראה שם! 🎉',
-      thank_you: 'היי {שם} 💕\nתודה ענקית שחגגתם איתנו!\nהיה מדהים לראות אתכם. מקווים שנהניתם! 🎊\n\nבאהבה ♥',
+      wedding: 'אורחים יקרים ❤️\nשמחים ונרגשים להזמינכם לחגוג עמנו את שמחת חתונתנו!\n\nשיתקיים בתאריך:\n{תאריך} 📅\n\nבאולמי:\n{מקום} 📍\n\nלאישור הגעה:\n{לינק_rsvp}\n\nנשמח לראותכם 🎊',
+      bar_mitzvah: 'אורחים יקרים ❤️\nשמחים ונרגשים להזמינכם לחגוג עמנו את שמחת בר המצווה של בננו היקר ✡️\n\nשיתקיים בתאריך:\n{תאריך} 📅\n\nבאולמי:\n{מקום} 📍\n\nלאישור הגעה:\n{לינק_rsvp}\n\nנשמח לראותכם 🎊',
+      brit_mila: 'אורחים יקרים ❤️\nשמחים ונרגשים להזמינכם לחגוג עמנו את טקס הברית של בנינו היקר 👶\n\nשיתקיים בתאריך:\n{תאריך} 📅\n\nבאולמי:\n{מקום} 📍\n\nלאישור הגעה:\n{לינק_rsvp}\n\nנשמח לראותכם 🎊',
+      brit_bat: 'אורחים יקרים ❤️\nשמחים ונרגשים להזמינכם לחגוג עמנו את טקס הבריתה של בתנו היקרה 👶\n\nשיתקיים בתאריך:\n{תאריך} 📅\n\nבאולמי:\n{מקום} 📍\n\nלאישור הגעה:\n{לינק_rsvp}\n\nנשמח לראותכם 🎊',
+      corporate: 'אורחים יקרים,\nמוזמנים לאירוע מיוחד!\n\nשיתקיים בתאריך:\n{תאריך} 📅\n\nבמיקום:\n{מקום} 📍\n\nלאישור הגעה:\n{לינק_rsvp}\n\nנשמח לראותכם',
+      reminder: 'היי 👋\nרק רצינו לוודא — קיבלתם את ההזמנה שלנו?\n\n📅 {תאריך} | 📍 {מקום}\n\nנשמח שתעדכנו:\n{לינק_rsvp}\n\nתודה! ♥',
+      reminder_table: 'היי 👋\nתזכורת — האירוע שלנו מתקרב!\n\n📅 {תאריך}\n📍 {מקום}\n🪑 שולחן: {שולחן}\n\nנתראה שם! 🎉',
+      thank_you: 'היי 💕\nתודה ענקית שחגגתם איתנו!\nהיה מדהים לראות אתכם. מקווים שנהניתם! 🎊\n\nבאהבה ♥',
     };
 
     function buildMessage(template, guest, event, tablesData) {
@@ -5587,6 +5630,7 @@
         return new Set();
       });
       const [saving, setSaving] = useState(false);
+      const [savingTemplate, setSavingTemplate] = useState(false);
       const [selectedAction, setSelectedAction] = useState(null);
       // Send mode: 'text_only' | 'image_then_text'
       const [sendMode, setSendMode] = useState('text_only');
@@ -5597,6 +5641,16 @@
           try { sessionStorage.setItem(`seatsync-sent-${event.id}`, JSON.stringify([...sentSet])); } catch {}
         }
       }, [sentSet, event?.id]);
+
+      // Persist activeRound ID to sessionStorage
+      useEffect(() => {
+        if (event?.id) {
+          try {
+            if (activeRound?.id) sessionStorage.setItem(`seatsync-active-round-${event.id}`, activeRound.id);
+            else sessionStorage.removeItem(`seatsync-active-round-${event.id}`);
+          } catch {}
+        }
+      }, [activeRound?.id, event?.id]);
 
       // Restore view state from sessionStorage (so returning from WhatsApp keeps the send screen)
       const [view, setView] = useState(() => {
@@ -5617,21 +5671,31 @@
       const templateRef = useRef(null);
       const invitationUrl = event?.settings?.invitation_url || '';
 
-      // Restore template from session if available
+      // Restore template from localStorage (persists across sessions), fallback to event default
       useEffect(() => {
         if (event?.id && !template) {
           try {
-            const saved = sessionStorage.getItem(`seatsync-msg-tpl-${event.id}`);
-            if (saved) setTemplate(saved);
+            const saved = localStorage.getItem(`seatsync-msg-tpl-${event.id}`);
+            if (saved) { setTemplate(saved); return; }
           } catch {}
+          if (event?.message_template) setTemplate(event.message_template);
         }
       }, [event?.id]);
 
-      // Persist template
+      // Persist template to localStorage so it survives browser close
       useEffect(() => {
         if (event?.id && template) {
-          try { sessionStorage.setItem(`seatsync-msg-tpl-${event.id}`, template); } catch {}
+          try { localStorage.setItem(`seatsync-msg-tpl-${event.id}`, template); } catch {}
         }
+      }, [template, event?.id]);
+
+      // Debounced save of template to database (2s after last change)
+      useEffect(() => {
+        if (!client || !event?.id || !template) return;
+        const tid = setTimeout(() => {
+          client.from('events').update({ message_template: template }).eq('id', event.id).then(() => {});
+        }, 2000);
+        return () => clearTimeout(tid);
       }, [template, event?.id]);
 
       useEffect(() => {
@@ -5642,7 +5706,23 @@
         client.from('message_rounds').select('*')
           .eq('event_id', event.id)
           .order('round_number', { ascending: false })
-          .then(({ data }) => { setRounds(data || []); });
+          .then(({ data }) => {
+            setRounds(data || []);
+            // Restore active round from sessionStorage if view is 'send'
+            try {
+              const savedRoundId = sessionStorage.getItem(`seatsync-active-round-${event.id}`);
+              if (savedRoundId && view === 'send') {
+                const savedRound = (data || []).find(r => r.id === savedRoundId);
+                if (savedRound) {
+                  setActiveRound(savedRound);
+                  setTemplate(savedRound.message_template);
+                  setChannel(savedRound.channel || 'whatsapp');
+                  setRecipientFilter(savedRound.target_filter || 'all');
+                  loadSentForRound(savedRoundId);
+                }
+              }
+            } catch {}
+          });
         client.from('tables').select('id,name')
           .eq('event_id', event.id)
           .then(({ data }) => { setTables(data || []); });
@@ -5673,6 +5753,19 @@
       };
 
       const previewMessage = (guest) => buildMessage(template, guest, event, tables);
+
+      const saveTemplateToEvent = async () => {
+        if (!client || !event?.id) return;
+        setSavingTemplate(true);
+        const { error } = await client.from('events').update({ message_template: template }).eq('id', event.id);
+        setSavingTemplate(false);
+        if (error) {
+          addToast('שגיאה בשמירת התבנית: ' + error.message, 'error');
+        } else {
+          try { localStorage.setItem(`seatsync-msg-tpl-${event.id}`, template); } catch {}
+          addToast('התבנית נשמרה לאירוע ✓', 'success');
+        }
+      };
 
       const saveRound = async () => {
         if (!template.trim()) return;
@@ -5722,6 +5815,14 @@
       const markAllSent = () => {
         setSentSet(new Set(recipients.map(g => g.id)));
         addToast(`סומנו ${recipients.length} הודעות כנשלחו ✓`, 'success');
+      };
+
+      const loadSentForRound = async (roundId) => {
+        if (!roundId || !client || !event?.id) { setSentSet(new Set()); return; }
+        const { data } = await client.from('messages').select('guest_id').eq('round_id', roundId);
+        const ids = new Set((data || []).map(m => m.guest_id));
+        setSentSet(ids);
+        try { sessionStorage.setItem(`seatsync-sent-${event.id}`, JSON.stringify([...ids])); } catch {}
       };
 
       const sentCount = recipients.filter(g => sentSet.has(g.id)).length;
@@ -5837,7 +5938,7 @@
                               <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{new Date(r.sent_at).toLocaleDateString('he-IL')} · {r.total_sent || 0} נשלחו</div>
                             </div>
                           </div>
-                          <button className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 12px' }} onClick={() => { setActiveRound(r); setTemplate(r.message_template); setChannel(r.channel || 'whatsapp'); setRecipientFilter(r.target_filter || 'all'); setView('send'); setSentSet(new Set()); }}>
+                          <button className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 12px' }} onClick={() => { setActiveRound(r); setTemplate(r.message_template); setChannel(r.channel || 'whatsapp'); setRecipientFilter(r.target_filter || 'all'); setView('send'); loadSentForRound(r.id); }}>
                             <Icon name="RotateCw" size={14} />שלח שוב
                           </button>
                         </div>
@@ -5858,7 +5959,7 @@
                 {!isPro && rounds.length >= limits.messageRounds && <ProBadge style={{ marginRight: 4 }} />}
               </button>
               {rounds.map(r => (
-                <button key={r.id} className={`round-tab ${activeRound?.id === r.id ? 'active' : ''}`} onClick={() => { setActiveRound(r); setView('send'); setTemplate(r.message_template); setChannel(r.channel || 'whatsapp'); setRecipientFilter(r.target_filter || 'all'); setSentSet(new Set()); }}>
+                <button key={r.id} className={`round-tab ${activeRound?.id === r.id ? 'active' : ''}`} onClick={() => { setActiveRound(r); setView('send'); setTemplate(r.message_template); setChannel(r.channel || 'whatsapp'); setRecipientFilter(r.target_filter || 'all'); loadSentForRound(r.id); }}>
                   <Icon name="MessageSquare" size={13} />סבב {r.round_number} <span style={{ fontSize: 11, opacity: 0.8 }}>({r.total_sent || 0})</span>
                 </button>
               ))}
@@ -5938,7 +6039,19 @@
 
               {/* Template */}
               <div className="card">
-                <div className="card-title" style={{ marginBottom: 12 }}>תבנית הודעה</div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
+                  <div className="card-title" style={{ margin: 0 }}>תבנית הודעה</div>
+                  <button
+                    className="btn btn-primary"
+                    style={{ padding: '6px 14px', fontSize: 12 }}
+                    onClick={saveTemplateToEvent}
+                    disabled={savingTemplate || !template.trim()}
+                    title="שמור את התבנית לאירוע הנוכחי"
+                  >
+                    <Icon name="Save" size={14} />
+                    {savingTemplate ? 'שומר...' : 'שמור לאירוע'}
+                  </button>
+                </div>
                 <div style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' }}>
                   {[
                     { key: 'wedding', label: '💒 חתונה' },
@@ -6157,7 +6270,7 @@
                         <button
                           className="btn btn-secondary"
                           style={{ fontSize: 12, padding: '6px 12px' }}
-                          onClick={() => { setActiveRound(r); setTemplate(r.message_template); setChannel(r.channel || 'whatsapp'); setRecipientFilter(r.target_filter || 'all'); setView('send'); }}
+                          onClick={() => { setActiveRound(r); setTemplate(r.message_template); setChannel(r.channel || 'whatsapp'); setRecipientFilter(r.target_filter || 'all'); setView('send'); loadSentForRound(r.id); }}
                         >
                           <Icon name="RotateCw" size={14} />
                           שלח שוב
