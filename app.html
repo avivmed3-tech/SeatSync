@@ -4145,6 +4145,191 @@
     }
 
     // ============================================
+    // Guest Communication Tracking — config + helpers
+    // ============================================
+    const COMM_CHANNEL_CONFIG = {
+      voice:     { label: 'שיחת טלפון', icon: 'PhoneCall',     color: 'var(--accent)' },
+      whatsapp:  { label: 'וואטסאפ',    icon: 'MessageCircle', color: 'var(--emerald-500)' },
+      sms:       { label: 'SMS',         icon: 'MessageSquare', color: 'var(--blue-500)' },
+      rsvp_link: { label: 'לינק אישור',  icon: 'Link',          color: 'var(--amber-500)' },
+    };
+    const COMM_STATUS_CONFIG = {
+      sent:      { label: 'נשלח',       color: 'var(--blue-500)' },
+      delivered: { label: 'נמסר',       color: 'var(--text-secondary)' },
+      read:      { label: 'נקרא',       color: 'var(--text-secondary)' },
+      replied:   { label: 'ענה / הגיב', color: 'var(--emerald-500)' },
+      failed:    { label: 'לא ענה',     color: 'var(--red-500)' },
+    };
+
+    // Summarize a guest's message/call rows into counts.
+    // A row counts as a "reply" when the guest answered (status replied) or
+    // there is a recorded answer text / reply timestamp.
+    function summarizeComm(items) {
+      let calls = 0, msgs = 0, replies = 0;
+      for (const m of (items || [])) {
+        if (m.channel === 'voice') calls++;
+        else msgs++;
+        if (m.status === 'replied' || m.reply_text || m.replied_at) replies++;
+      }
+      return { calls, msgs, replies, total: (items || []).length };
+    }
+
+    // Compact clickable badges showing how many calls / messages a guest got
+    // and whether they replied — opens the full history modal on click.
+    function CommSummaryBadges({ summary, onClick }) {
+      const calls = summary?.calls || 0;
+      const msgs = summary?.msgs || 0;
+      const replies = summary?.replies || 0;
+      const total = summary?.total || 0;
+      return (
+        <button
+          type="button"
+          onClick={onClick}
+          title="היסטוריית תקשורת"
+          style={{
+            display: 'inline-flex', alignItems: 'center', gap: 7, cursor: 'pointer',
+            background: 'transparent', border: '1px solid var(--border-light)', borderRadius: 999,
+            padding: '3px 10px', fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.4,
+          }}
+        >
+          {total === 0 ? (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--text-tertiary)' }}>
+              <Icon name="PhoneOutgoing" size={13} />צור קשר
+            </span>
+          ) : (
+            <>
+              {calls > 0 && <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: 'var(--accent)', fontWeight: 700 }}><Icon name="PhoneCall" size={13} />{calls}</span>}
+              {msgs > 0 && <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: 'var(--emerald-500)', fontWeight: 700 }}><Icon name="MessageSquare" size={13} />{msgs}</span>}
+              {replies > 0
+                ? <Icon name="CheckCircle2" size={14} style={{ color: 'var(--emerald-500)' }} title="ענה / הגיב" />
+                : <Icon name="Clock" size={14} style={{ color: 'var(--amber-500)' }} title="ללא מענה" />}
+            </>
+          )}
+        </button>
+      );
+    }
+
+    // Full per-guest communication history: timeline of every call/message
+    // with its outcome + answer, plus a form to log a new communication.
+    function GuestCommModal({ guest, items = [], onClose, onLog }) {
+      const [logChannel, setLogChannel] = useState('voice');
+      const [logStatus, setLogStatus] = useState('replied');
+      const [logText, setLogText] = useState('');
+      const [saving, setSaving] = useState(false);
+
+      const sorted = useMemo(
+        () => [...(items || [])].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)),
+        [items]
+      );
+      const s = summarizeComm(items);
+
+      const submit = async () => {
+        setSaving(true);
+        const ok = await onLog({ channel: logChannel, status: logStatus, reply_text: logText });
+        setSaving(false);
+        if (ok) setLogText('');
+      };
+
+      return (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onClose()}>
+          <div className="modal-content animate-scale-in" style={{ maxWidth: 560, maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
+            {/* Header */}
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 14 }}>
+              <div>
+                <div className="modal-title">היסטוריית תקשורת</div>
+                <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  {guest.name}{guest.phone ? ` · ${guest.phone}` : ''}
+                </div>
+              </div>
+              <button className="icon-btn" onClick={onClose}><Icon name="X" size={20} /></button>
+            </div>
+
+            {/* Summary chips */}
+            <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+              {[
+                { icon: 'PhoneCall', label: 'שיחות', value: s.calls, color: 'var(--accent)' },
+                { icon: 'MessageSquare', label: 'הודעות', value: s.msgs, color: 'var(--emerald-500)' },
+                { icon: 'CheckCircle2', label: 'מענה', value: s.replies, color: 'var(--blue-500)' },
+              ].map(c => (
+                <div key={c.label} style={{ flex: 1, minWidth: 0, background: 'var(--bg-tertiary)', borderRadius: 12, padding: '10px 8px', textAlign: 'center' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, color: c.color, fontWeight: 800, fontSize: 20 }}>
+                    <Icon name={c.icon} size={16} />{c.value}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 2 }}>{c.label}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* Timeline */}
+            <div className="scroll-container" style={{ flex: 1, overflowY: 'auto', marginBottom: 14, minHeight: 80 }}>
+              {sorted.length === 0 ? (
+                <div style={{ textAlign: 'center', color: 'var(--text-tertiary)', padding: '24px 0' }}>
+                  <Icon name="Inbox" size={28} />
+                  <div style={{ marginTop: 8, fontSize: 14 }}>עדיין לא תועדה תקשורת עם אורח זה</div>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {sorted.map(m => {
+                    const ch = COMM_CHANNEL_CONFIG[m.channel] || { label: m.channel || 'תקשורת', icon: 'MessageSquare', color: 'var(--text-secondary)' };
+                    const st = COMM_STATUS_CONFIG[m.status] || { label: m.status || '', color: 'var(--text-secondary)' };
+                    return (
+                      <div key={m.id} style={{ border: '1px solid var(--border-light)', borderRadius: 12, padding: '10px 12px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: ch.color, fontWeight: 700, fontSize: 13 }}>
+                            <Icon name={ch.icon} size={15} />{ch.label}
+                          </div>
+                          <span style={{ fontSize: 11, fontWeight: 700, color: st.color, background: 'rgba(127,127,127,0.12)', padding: '2px 8px', borderRadius: 8 }}>{st.label}</span>
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>{new Date(m.created_at).toLocaleString('he-IL')}</div>
+                        {m.message_text && (
+                          <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 6, whiteSpace: 'pre-wrap' }}>{m.message_text}</div>
+                        )}
+                        {m.reply_text && (
+                          <div style={{ fontSize: 13, marginTop: 6, padding: '8px 10px', borderRight: '3px solid var(--emerald-500)', background: 'rgba(16,185,129,0.06)', borderRadius: 8, whiteSpace: 'pre-wrap' }}>
+                            <span style={{ fontWeight: 700, color: 'var(--emerald-500)' }}>תגובה: </span>{m.reply_text}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Log a new communication */}
+            <div style={{ borderTop: '1px solid var(--border-light)', paddingTop: 12 }}>
+              <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 8 }}>תיעוד תקשורת חדשה</div>
+              <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+                <select className="filter-select" style={{ flex: 1, minWidth: 0 }} value={logChannel} onChange={e => setLogChannel(e.target.value)}>
+                  <option value="voice">שיחת טלפון</option>
+                  <option value="whatsapp">וואטסאפ</option>
+                  <option value="sms">SMS</option>
+                </select>
+                <select className="filter-select" style={{ flex: 1, minWidth: 0 }} value={logStatus} onChange={e => setLogStatus(e.target.value)}>
+                  <option value="replied">ענה / הגיב</option>
+                  <option value="failed">לא ענה</option>
+                  <option value="sent">נשלח / בוצע</option>
+                </select>
+              </div>
+              <textarea
+                className="input-field"
+                style={{ width: '100%', minHeight: 64, fontSize: 13, fontFamily: 'Heebo, sans-serif', resize: 'vertical', direction: 'rtl' }}
+                placeholder="מה הייתה התוצאה? מה ענה האורח? (אופציונלי)"
+                value={logText}
+                onChange={e => setLogText(e.target.value)}
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 10 }}>
+                <button className="btn btn-primary" onClick={submit} disabled={saving}>
+                  <Icon name="Plus" size={16} />{saving ? 'שומר...' : 'הוסף תיעוד'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ============================================
     // Guests Page — Full Implementation
     // ============================================
     function GuestsPage({ event }) {
@@ -4165,6 +4350,9 @@
       const [page, setPage] = useState(1);
       const PAGE_SIZE = 20;
       const [upsellFeature, setUpsellFeature] = useState(null); // plan upsell modal
+      const [commMap, setCommMap] = useState({}); // guestId -> { items, calls, msgs, replies, total }
+      const [filterComm, setFilterComm] = useState('all');
+      const [commModalGuest, setCommModalGuest] = useState(null);
 
       // Modals
       const [showAdd, setShowAdd] = useState(false);
@@ -4198,6 +4386,7 @@
       useEffect(() => {
         if (!event?.id) return;
         fetchGuests();
+        fetchComm();
       }, [client, event?.id]);
 
       // Keyboard shortcut: N → add guest (triggered from App)
@@ -4220,6 +4409,25 @@
         setLoading(false);
       };
 
+      // Load every message/call for the event and group it by guest so we can
+      // show per-guest counts, last result, and the full history on demand.
+      const fetchComm = async () => {
+        if (!client || !event?.id) return;
+        const { data, error } = await client
+          .from('messages')
+          .select('id, guest_id, channel, message_text, reply_text, status, replied_at, created_at')
+          .eq('event_id', event.id)
+          .order('created_at', { ascending: false });
+        if (error) { console.error('fetchComm error:', error); return; }
+        const map = {};
+        for (const m of (data || [])) {
+          if (!m.guest_id) continue;
+          (map[m.guest_id] = map[m.guest_id] || { items: [] }).items.push(m);
+        }
+        for (const id in map) Object.assign(map[id], summarizeComm(map[id].items));
+        setCommMap(map);
+      };
+
       // Filter + sort
       const filtered = useMemo(() => {
         let list = [...guests];
@@ -4240,6 +4448,20 @@
         // Group filter
         if (filterGroup !== 'all') list = list.filter(g => g.group_name === filterGroup);
 
+        // Communication filter
+        if (filterComm !== 'all') {
+          list = list.filter(g => {
+            const c = commMap[g.id];
+            const total = c?.total || 0;
+            const replies = c?.replies || 0;
+            if (filterComm === 'none') return total === 0;
+            if (filterComm === 'contacted') return total > 0;
+            if (filterComm === 'replied') return replies > 0;
+            if (filterComm === 'noanswer') return total > 0 && replies === 0;
+            return true;
+          });
+        }
+
         // Sort
         list.sort((a, b) => {
           let va = a[sortBy], vb = b[sortBy];
@@ -4251,7 +4473,7 @@
         });
 
         return list;
-      }, [guests, search, filterStatus, filterGroup, sortBy, sortDir]);
+      }, [guests, search, filterStatus, filterGroup, filterComm, commMap, sortBy, sortDir]);
 
       const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
       const paginated = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
@@ -4607,6 +4829,29 @@
         }
       };
 
+      // Manually record a call/message and its outcome for the open guest.
+      // Returns true on success so the modal can clear its input.
+      const handleLogComm = async ({ channel, status, reply_text }) => {
+        if (!commModalGuest) return false;
+        const label = status === 'failed'
+          ? 'תיעוד ידני — ללא מענה'
+          : status === 'replied' ? 'תיעוד ידני — נוצר קשר' : 'תיעוד ידני';
+        const text = (reply_text || '').trim();
+        const { error } = await client.from('messages').insert({
+          event_id: event.id,
+          guest_id: commModalGuest.id,
+          channel,
+          message_text: label,
+          status,
+          reply_text: text || null,
+          replied_at: status === 'replied' ? new Date().toISOString() : null,
+        }).select();
+        if (error) { addToast('שגיאה בתיעוד: ' + error.message, 'error'); return false; }
+        addToast('התקשורת תועדה ✓', 'success');
+        await fetchComm();
+        return true;
+      };
+
       const handleBulkGroup = async () => {
         if (!bulkGroupTarget) return;
         const ids = [...selected];
@@ -4759,6 +5004,13 @@
                 {groups.map(g => <option key={g} value={g}>{g}</option>)}
               </select>
             )}
+            <select className="filter-select" value={filterComm} onChange={e => { setFilterComm(e.target.value); setPage(1); }}>
+              <option value="all">כל התקשורת</option>
+              <option value="none">לא נוצר קשר</option>
+              <option value="contacted">נוצר קשר</option>
+              <option value="replied">ענו / הגיבו</option>
+              <option value="noanswer">ללא מענה</option>
+            </select>
           </div>
 
           {/* Bulk Actions Bar */}
@@ -4863,6 +5115,7 @@
                       <th onClick={() => handleSort('status')}>
                         <span style={{ display: 'inline-flex', alignItems: 'center' }}><SortIcon col="status" />סטטוס</span>
                       </th>
+                      <th>תקשורת</th>
                       <th className="hide-mobile" onClick={() => handleSort('expected_guests')}>
                         <span style={{ display: 'inline-flex', alignItems: 'center' }}><SortIcon col="expected_guests" />צפויים</span>
                       </th>
@@ -4899,6 +5152,9 @@
                             status={guest.status}
                             onClick={() => setStatusPopover(guest)}
                           />
+                        </td>
+                        <td>
+                          <CommSummaryBadges summary={commMap[guest.id]} onClick={() => setCommModalGuest(guest)} />
                         </td>
                         <td className="hide-mobile" style={{ color: 'var(--text-secondary)', textAlign: 'center' }}>{guest.expected_guests || 1}</td>
                         <td className="hide-mobile" style={{ textAlign: 'center', fontWeight: 600 }}>
@@ -4959,6 +5215,7 @@
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
                       <StatusBadge status={guest.status} small onClick={e => { e.stopPropagation(); setStatusPopover(guest); }} />
+                      <CommSummaryBadges summary={commMap[guest.id]} onClick={e => { e.stopPropagation(); setCommModalGuest(guest); }} />
                       <div style={{ display: 'flex', gap: 2 }}>
                         <button className="icon-btn" style={{ width: 28, height: 28 }} onClick={e => { e.stopPropagation(); setEditGuest(guest); }}>
                           <Icon name="Pencil" size={14} />
@@ -5043,6 +5300,15 @@
               guest={statusPopover}
               onUpdate={handleStatusUpdate}
               onClose={() => setStatusPopover(null)}
+            />
+          )}
+
+          {commModalGuest && (
+            <GuestCommModal
+              guest={commModalGuest}
+              items={commMap[commModalGuest.id]?.items || []}
+              onLog={handleLogComm}
+              onClose={() => setCommModalGuest(null)}
             />
           )}
 
