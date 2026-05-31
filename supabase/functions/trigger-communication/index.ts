@@ -36,33 +36,28 @@ function toE164(raw: string | null | undefined): string | null {
   return '+' + digits
 }
 
-// ── Wave batching ───────────────────────────────────────────────────────────
-// VAPI enforces a concurrent-call limit on the account. Firing all calls for a
-// large guest list at once (e.g. 45 guests) blows past that limit and VAPI
-// rejects the overflow. To stay under the cap we dispatch calls in "waves":
-// CONCURRENCY_LIMIT calls go out together, then we pause for WAVE_DELAY_MS to
-// let earlier calls progress/complete before sending the next wave.
+// ── VAPI bulk dispatch via Campaign API ──────────────────────────────────────
+// VAPI enforces a concurrent-call limit on the account (10 by default). The old
+// approach fired one /call/phone request per guest and tried to stay under the
+// cap by sending them in fixed-size "waves" with a sleep between waves. That
+// never worked: a phone call lasts minutes, not the ~12s wave delay, so live
+// calls accumulated wave-over-wave, blew past the cap, and VAPI rejected the
+// overflow — which we then counted as "failed" and never retried. Large lists
+// also risked the edge-function wall-clock timeout from all the stacked sleeps.
 //
-// Both values are overridable via env so they can be tuned without a redeploy.
-const CONCURRENCY_LIMIT = Math.max(
-  1,
-  parseInt(Deno.env.get('VAPI_CONCURRENCY_LIMIT') ?? '', 10) || 10,
-)
-const WAVE_DELAY_MS = Math.max(
-  0,
-  parseInt(Deno.env.get('VAPI_WAVE_DELAY_MS') ?? '', 10) || 12000,
-)
-
-// Split an array into fixed-size chunks (waves).
-function chunk<T>(items: T[], size: number): T[][] {
-  const out: T[][] = []
-  for (let i = 0; i < items.length; i += size) {
-    out.push(items.slice(i, i + size))
-  }
-  return out
-}
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+// Instead we now hand the whole guest list to VAPI's Campaign API in a single
+// request. VAPI dials through the customers while respecting the account
+// concurrency limit and retries the overflow for up to an hour as slots free —
+// exactly the throttling the wave code was trying to emulate, but done by VAPI
+// (which actually knows when a call ends). The function returns immediately, so
+// there is no timeout risk regardless of list size.
+//
+// Assistant / phone-number IDs are overridable via env so they can be rotated
+// without a redeploy; the existing hardcoded values stay as defaults.
+const VAPI_ASSISTANT_ID =
+  Deno.env.get('VAPI_ASSISTANT_ID') || '32b612b7-a2bb-47b1-bbdc-c30ad7bd6315'
+const VAPI_PHONE_NUMBER_ID =
+  Deno.env.get('VAPI_PHONE_NUMBER_ID') || '60a6aa47-877f-45df-937c-c5b245878a18'
 
 serve(async (req) => {
   // Handle CORS preflight
@@ -156,73 +151,125 @@ serve(async (req) => {
         notes: `Triggered ${requiredCredits} ${type}s`
     })
 
+    // Refund helper: credits are deducted up front for the whole list, but some
+    // guests may be skipped (invalid phone) or the whole dispatch may fail. Put
+    // those credits back so users are only charged for calls actually handed off
+    // to VAPI. No-op for admins (they were never charged).
+    const refundCredits = async (count: number) => {
+        if (isAdmin || count <= 0) return
+        try {
+            const restored = profile[updateColumn] - requiredCredits + count
+            await supabaseAdmin
+                .from('profiles')
+                .update({ [updateColumn]: restored })
+                .eq('id', user.id)
+            await supabaseAdmin.from('transactions').insert({
+                user_id: user.id,
+                type: `refund_${type}`,
+                amount: count,
+                notes: `Refund for ${count} ${type}s not dispatched`,
+            })
+        } catch (err) {
+            console.error('Failed to refund credits:', err?.message ?? err)
+        }
+    }
+
     // 3. TRIGGER VAPI OR TWILIO
     let successfulDispatches = 0;
-    let failedDispatches = 0;
 
-    // Dispatch a single guest. Resolves to true on success, false on a
-    // skip/failure. Never throws — a single bad number or VAPI rejection must
-    // not abort the rest of the batch (credits were already deducted above).
-    const dispatchGuest = async (guest: any): Promise<boolean> => {
-        if (type === 'call') {
-            // Trigger VAPI
-            const vapiKey = Deno.env.get('VAPI_PRIVATE_KEY')
-            if (!vapiKey) console.error('VAPI_PRIVATE_KEY not set')
+    if (type === 'call') {
+        const vapiKey = Deno.env.get('VAPI_PRIVATE_KEY')
+        if (!vapiKey) {
+            await refundCredits(requiredCredits)
+            throw new Error('VAPI not configured (VAPI_PRIVATE_KEY missing)')
+        }
 
-            // VAPI requires E.164 format (+972...). Skip numbers we can't normalize
-            // instead of failing the whole batch with a 400.
+        // Build the customer list. Normalize each phone to E.164 and skip the
+        // ones we can't (so one bad number doesn't reject the whole batch). Each
+        // customer carries its own variableValues so the vapi-webhook can map the
+        // resulting call back to the right guest (it reads variableValues.guest_id
+        // / eventId — see supabase/functions/vapi-webhook/index.ts).
+        const customers: any[] = []
+        for (const guest of payload.guests) {
             const e164Phone = toE164(guest.phone)
             if (!e164Phone) {
                 console.error('Skipping guest with invalid phone:', guest.id, guest.phone)
-                return false
+                continue
             }
-
-            try {
-                // Example vapi payload
-                const vapiRes = await fetch('https://api.vapi.ai/call/phone', {
-                    method: 'POST',
-                    headers: {
-                        'Authorization': `Bearer ${vapiKey}`,
-                        'Content-Type': 'application/json'
+            customers.push({
+                number: e164Phone,
+                name: guest.guest_name || undefined,
+                assistantOverrides: {
+                    variableValues: {
+                        guest_id: guest.id,
+                        guestId: guest.id,
+                        eventId: guest.event_id,
+                        event_id: guest.event_id,
+                        userId: user.id,
+                        guestName: guest.guest_name || '',
+                        eventName: guest.event_name || '',
+                        eventType: guest.event_type || '',
                     },
-                    body: JSON.stringify({
-                        assistantId: '32b612b7-a2bb-47b1-bbdc-c30ad7bd6315',
-                        customer: { number: e164Phone },
-                        phoneNumberId: '60a6aa47-877f-45df-937c-c5b245878a18',
-                        metadata: {
-                            guestId: guest.id,
-                            eventId: guest.event_id,
-                            userId: user.id,
-                        },
-                        assistantOverrides: {
-                            variableValues: {
-                                guest_id: guest.id,
-                                eventId: guest.event_id,
-                                guestName: guest.guest_name || '',
-                                eventName: guest.event_name || '',
-                                eventType: guest.event_type || ''
-                            }
-                        }
-                    })
-                });
-                if (!vapiRes.ok) {
-                    const errText = await vapiRes.text();
-                    console.error('VAPI dispatch failed for guest', guest.id, errText.substring(0, 200));
-                    return false
-                }
-                return true
-            } catch (err) {
-                console.error('VAPI dispatch threw for guest', guest.id, err?.message ?? err);
-                return false
-            }
-        } else if (type === 'sms') {
-            // Trigger Twilio
-            const accountSid = Deno.env.get('TWILIO_ACCOUNT_SID')
-            const authToken = Deno.env.get('TWILIO_AUTH_TOKEN')
-            const twilioNumber = Deno.env.get('TWILIO_PHONE_NUMBER')
+                },
+            })
+        }
 
-            if (!accountSid || !authToken) console.error('Twilio credentials not set')
+        if (customers.length === 0) {
+            await refundCredits(requiredCredits)
+            throw new Error('No valid phone numbers to call.')
+        }
 
+        // One Campaign for the whole list. VAPI handles the concurrency throttling
+        // and retries the overflow as slots free — no manual waves needed.
+        const campaignName = `SeatSync ${payload.guests[0]?.event_name || 'RSVP'} ${new Date().toISOString()}`.slice(0, 80)
+        const campaignRes = await fetch('https://api.vapi.ai/campaign', {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${vapiKey}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                name: campaignName,
+                assistantId: VAPI_ASSISTANT_ID,
+                phoneNumberId: VAPI_PHONE_NUMBER_ID,
+                customers,
+            }),
+        })
+
+        if (!campaignRes.ok) {
+            const errText = await campaignRes.text()
+            console.error('VAPI campaign creation failed:', campaignRes.status, errText.substring(0, 300))
+            // Nothing was dispatched — refund everything we charged.
+            await refundCredits(requiredCredits)
+            throw new Error(`VAPI campaign failed (${campaignRes.status}): ${errText.substring(0, 150)}`)
+        }
+
+        const campaign = await campaignRes.json().catch(() => ({}))
+        successfulDispatches = customers.length
+        // Refund the skipped (invalid-phone) guests we charged for but didn't call.
+        await refundCredits(requiredCredits - successfulDispatches)
+
+        return new Response(
+            JSON.stringify({
+                success: true,
+                message: `הופעלו ${successfulDispatches} שיחות AI דרך VAPI.`,
+                dispatched: successfulDispatches,
+                skipped: requiredCredits - successfulDispatches,
+                campaignId: campaign?.id ?? null,
+            }),
+            { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 200 }
+        )
+    }
+
+    // type === 'sms': Twilio dispatch (currently stubbed/commented out).
+    if (type === 'sms') {
+        const accountSid = Deno.env.get('TWILIO_ACCOUNT_SID')
+        const authToken = Deno.env.get('TWILIO_AUTH_TOKEN')
+        const twilioNumber = Deno.env.get('TWILIO_PHONE_NUMBER')
+
+        if (!accountSid || !authToken) console.error('Twilio credentials not set')
+
+        for (const guest of payload.guests) {
             /*
             const twilioUrl = `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`
             const data = new URLSearchParams()
@@ -239,24 +286,7 @@ serve(async (req) => {
                 body: data
             })
             */
-            return true
-        }
-        return false
-    }
-
-    // Send in waves of CONCURRENCY_LIMIT to stay under VAPI's concurrent-call
-    // cap. Each wave fires in parallel; we pause WAVE_DELAY_MS between waves so
-    // earlier calls have time to progress before the next batch goes out.
-    const waves = chunk(payload.guests, CONCURRENCY_LIMIT)
-    for (let w = 0; w < waves.length; w++) {
-        const results = await Promise.allSettled(waves[w].map(dispatchGuest))
-        for (const r of results) {
-            if (r.status === 'fulfilled' && r.value) successfulDispatches++;
-            else failedDispatches++;
-        }
-        // Delay before the next wave (skip after the final wave).
-        if (w < waves.length - 1 && WAVE_DELAY_MS > 0) {
-            await sleep(WAVE_DELAY_MS)
+            successfulDispatches++;
         }
     }
 
@@ -265,9 +295,6 @@ serve(async (req) => {
         success: true,
         message: `Dispatched ${successfulDispatches} ${type}s securely.`,
         dispatched: successfulDispatches,
-        failed: failedDispatches,
-        waves: waves.length,
-        concurrencyLimit: CONCURRENCY_LIMIT,
       }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 200 }
     )
