@@ -3329,7 +3329,7 @@
         const pending = guests.filter(g => g.status === 'pending').length;
         const declined = guests.filter(g => g.status === 'declined').length;
         const maybe = guests.filter(g => g.status === 'maybe').length;
-        const totalGuests = guests.reduce((sum, g) => sum + (g.confirmed_guests || 0), 0);
+        const totalGuests = guests.filter(g => g.status === 'confirmed').reduce((sum, g) => sum + (g.confirmed_guests || 0), 0);
         const responseRate = total > 0 ? Math.round(((total - pending) / total) * 100) : 0;
         return { total, confirmed, pending, declined, maybe, totalGuests, responseRate };
       }, [guests]);
