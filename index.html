@@ -2162,8 +2162,8 @@
             </p>
           </div>
           <div class="carousel-bg">
-            <video class="bg-blur" autoplay muted loop playsinline preload="auto" src="video/cards/rsvp-preview.mp4"></video>
-            <video class="bg-main" autoplay muted loop playsinline preload="auto" src="video/cards/rsvp-preview.mp4"></video>
+            <video class="bg-blur" muted loop playsinline preload="none" data-src="video/cards/rsvp-preview.mp4"></video>
+            <video class="bg-main" muted loop playsinline preload="none" data-src="video/cards/rsvp-preview.mp4"></video>
           </div>
         </div>
 
@@ -2178,8 +2178,8 @@
             </p>
           </div>
           <div class="carousel-bg">
-            <video class="bg-blur" autoplay muted loop playsinline preload="auto" src="video/cards/seating-video.mp4"></video>
-            <video class="bg-main" autoplay muted loop playsinline preload="auto" src="video/cards/seating-video.mp4"></video>
+            <video class="bg-blur" muted loop playsinline preload="none" data-src="video/cards/seating-video.mp4"></video>
+            <video class="bg-main" muted loop playsinline preload="none" data-src="video/cards/seating-video.mp4"></video>
           </div>
         </div>
 
@@ -2195,8 +2195,8 @@
             </p>
           </div>
           <div class="carousel-bg">
-            <video class="bg-blur" autoplay muted loop playsinline preload="auto" src="video/cards/invitation-design.mp4"></video>
-            <video class="bg-main" autoplay muted loop playsinline preload="auto" src="video/cards/invitation-design.mp4"></video>
+            <video class="bg-blur" muted loop playsinline preload="none" data-src="video/cards/invitation-design.mp4"></video>
+            <video class="bg-main" muted loop playsinline preload="none" data-src="video/cards/invitation-design.mp4"></video>
           </div>
         </div>
 
@@ -2212,8 +2212,8 @@
             </p>
           </div>
           <div class="carousel-bg">
-            <video class="bg-blur" autoplay muted loop playsinline preload="auto" src="video/cards/aibot-voice.mp4"></video>
-            <video class="bg-main" autoplay muted loop playsinline preload="auto" src="video/cards/aibot-voice.mp4"></video>
+            <video class="bg-blur" muted loop playsinline preload="none" data-src="video/cards/aibot-voice.mp4"></video>
+            <video class="bg-main" muted loop playsinline preload="none" data-src="video/cards/aibot-voice.mp4"></video>
           </div>
         </div>
 
@@ -2634,11 +2634,69 @@
           item.style.opacity = opacity;
           item.style.zIndex = Math.round(100 - Math.abs(diff) * 10);
         });
+
+        // Play only the centered card so at most one card decodes at a time
+        setActiveCard(Math.round(itemProgress));
+      }
+
+      /* ── Lazy video loading for the carousel ──
+         Card videos download only once the user scrolls near the features
+         section (freeing bandwidth/connections so the hero video loads
+         reliably), and only the centered card actually plays. */
+      let sectionVisible = false;
+      let cardVideosLoaded = false;
+      function loadCardVideos() {
+        if (cardVideosLoaded) return;
+        cardVideosLoaded = true;
+        carouselItems.forEach(item => {
+          item.querySelectorAll('video[data-src]').forEach(v => {
+            if (!v.getAttribute('src')) v.src = v.dataset.src;
+          });
+        });
+      }
+      function pauseAllCards() {
+        carouselItems.forEach(item =>
+          item.querySelectorAll('video').forEach(v => { if (!v.paused) v.pause(); })
+        );
+      }
+      function setActiveCard(index) {
+        if (!sectionVisible) { pauseAllCards(); return; }
+        carouselItems.forEach((item, i) => {
+          item.querySelectorAll('video').forEach(v => {
+            if (i === index) {
+              if (v.paused) { const p = v.play(); if (p && p.catch) p.catch(() => {}); }
+            } else if (!v.paused) {
+              v.pause();
+            }
+          });
+        });
+      }
+
+      if (carouselSection && 'IntersectionObserver' in window) {
+        new IntersectionObserver((entries) => {
+          entries.forEach(entry => {
+            sectionVisible = entry.isIntersecting;
+            if (entry.isIntersecting) loadCardVideos();
+            else pauseAllCards();
+          });
+        }, { rootMargin: '300px' }).observe(carouselSection);
+      } else {
+        // No IntersectionObserver support: fall back to eager load
+        sectionVisible = true;
+        loadCardVideos();
+      }
+
+      // rAF-throttle the scroll-driven layout so scrolling stays smooth
+      let carouselTicking = false;
+      function onCarouselScroll() {
+        if (carouselTicking) return;
+        carouselTicking = true;
+        requestAnimationFrame(() => { renderCarousel(); carouselTicking = false; });
       }
 
       renderCarousel();
-      window.addEventListener('scroll', renderCarousel, { passive: true });
-      window.addEventListener('resize', renderCarousel, { passive: true });
+      window.addEventListener('scroll', onCarouselScroll, { passive: true });
+      window.addEventListener('resize', onCarouselScroll, { passive: true });
     });
 
     /* ══════════════════════════════════════════
@@ -2667,7 +2725,18 @@
         setTimeout(() => env.remove(), duration * 1000);
       }
       
-      setInterval(spawnEnvelope, 150);
+      // Only spawn envelopes while the hero is on screen and the tab is
+      // visible — otherwise this keeps churning the DOM ~7x/sec for nothing.
+      let heroVisible = true;
+      const heroEl = document.querySelector('.hero-voxr');
+      if (heroEl && 'IntersectionObserver' in window) {
+        new IntersectionObserver((entries) => {
+          heroVisible = entries[0].isIntersecting;
+        }).observe(heroEl);
+      }
+      setInterval(() => {
+        if (heroVisible && !document.hidden) spawnEnvelope();
+      }, 150);
     }
 
     /* ══════════════════════════════════════════
@@ -2707,6 +2776,8 @@
     }
 
     function animateParticles() {
+      // Skip drawing while the tab is hidden to avoid wasted CPU
+      if (document.hidden) { requestAnimationFrame(animateParticles); return; }
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       particles.forEach((p, i) => {
         p.life++;
